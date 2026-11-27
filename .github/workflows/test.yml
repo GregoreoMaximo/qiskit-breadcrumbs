@@ -46,3 +46,33 @@ jobs:
             python historical-bug/repro.py
             python -m unittest discover -s tests -v
           done
+
+      - name: Trace the two-qubit synthesis bug on 2.5.2
+        run: |
+          python examples/issue_17057.py
+          demo_status=0
+          qiskit-breadcrumbs --input issue-17057.qpy --basis cx,rz,sx,x --optimization 0 --seed 17 --out synthesis-bug || demo_status=$?
+          test "$demo_status" -eq 1
+
+          python - <<'PY'
+          import json
+          import math
+          from pathlib import Path
+
+          trace = json.loads(Path("synthesis-bug/trace.json").read_text())
+          assert trace["first_observed_divergence"]["pass"] == "UnitarySynthesis"
+          witness = trace["final_witness"]
+          assert witness["outcome_high_to_low"] == "11"
+          assert math.isclose(witness["reference_probability"], 0.087332193, rel_tol=0, abs_tol=1e-6)
+          assert math.isclose(witness["candidate_probability"], 0.318821123, rel_tol=0, abs_tol=1e-6)
+          PY
+
+          repro_status=0
+          python synthesis-bug/repro.py || repro_status=$?
+          test "$repro_status" -eq 1
+
+      - name: Run the same synthesis check on 2.6.2
+        run: |
+          python -m venv .venv-fixed
+          .venv-fixed/bin/python -m pip install 'qiskit==2.6.2'
+          .venv-fixed/bin/python synthesis-bug/repro.py

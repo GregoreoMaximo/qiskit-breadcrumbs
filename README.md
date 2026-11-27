@@ -2,6 +2,8 @@
 
 A local CLI for investigating transpiler regressions in small Qiskit circuits. It compares the input and transpiled circuit, then records the first pass where it observes a behavioral difference. When a measurement exposes the final mismatch, the CLI generates a runnable regression check.
 
+A quantum compiler rewrites circuits into gates a target device can run. If a rewrite changes the computation, a small reproducer helps maintainers investigate the compiler pass and keep a test for later builds. A two-qubit test can catch a mistake in a pass that also runs on much larger circuits.
+
 ## Historical demo
 
 On Qiskit 2.5.0, the demo reports:
@@ -52,6 +54,29 @@ On a mismatch, the CLI creates a new report directory containing:
 - `repro.py` when the search finds a measurement probability difference greater than `1e-6` for the final mismatch. Keep this file next to `input.qpy` to run it.
 
 Exit status `0` means the final circuits compare as equivalent up to global phase under Qiskit's numerical tolerances. Status `1` means a mismatch report was written. Status `2` means unsupported input or an execution error. The trace reports the first observed divergence. A clean result applies to the stated compiler settings and comparison, which excludes phase differences that only affect controlled use.
+
+## Reproduce a two-qubit synthesis bug
+
+In [Qiskit issue #17057](https://github.com/Qiskit/qiskit/issues/17057), @love-os-architect reported that compiling a particular two-qubit gate changed the circuit's behavior. On Qiskit 2.5.2, Breadcrumbs finds the first divergence at `UnitarySynthesis`. With both qubits initialized to zero and measured in the Z basis, the probability of `11` changes from **8.73% to 31.88%**.
+
+From the repository root with the CLI's virtual environment active, generate the input using [the example script](examples/issue_17057.py) and run it through the regular `--input` path:
+
+```sh
+python -m pip install . 'qiskit==2.5.2'
+python examples/issue_17057.py
+qiskit-breadcrumbs --input issue-17057.qpy --basis cx,rz,sx,x --optimization 0 --seed 17 --out synthesis-bug
+python synthesis-bug/repro.py
+```
+
+The last two commands exit with status 1 on 2.5.2. Use a separate environment to run the same generated check against Qiskit 2.6.2, which includes [the upstream fix](https://github.com/Qiskit/qiskit/pull/17163). The check prints matching probabilities and exits with status 0.
+
+```sh
+python -m venv .venv-fixed
+.venv-fixed/bin/python -m pip install 'qiskit==2.6.2'
+.venv-fixed/bin/python synthesis-bug/repro.py
+```
+
+GitHub Actions runs both upstream cases on Python 3.10 and 3.12.
 
 ## Feedback
 

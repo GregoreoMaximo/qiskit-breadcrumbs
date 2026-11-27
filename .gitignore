@@ -7,3 +7,6 @@ dist/
 /breadcrumbs-report/
 /historical-bug/
 /local-report/
+/.venv-fixed/
+/issue-17057.qpy
+/synthesis-bug/
