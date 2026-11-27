@@ -1,0 +1,30 @@
+Qiskit 2.5.0
+test_gate_drop_end_to_end (test_cli.TestCLI.test_gate_drop_end_to_end) ... ok
+test_user_input_no_replay_and_unsupported (test_cli.TestCLI.test_user_input_no_replay_and_unsupported) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 1.836s
+
+OK
+Qiskit 2.5.1
+test_gate_drop_end_to_end (test_cli.TestCLI.test_gate_drop_end_to_end) ... ok
+test_user_input_no_replay_and_unsupported (test_cli.TestCLI.test_user_input_no_replay_and_unsupported) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 1.225s
+
+OK
+Qiskit 2.5.2
+test_gate_drop_end_to_end (test_cli.TestCLI.test_gate_drop_end_to_end) ... ok
+test_user_input_no_replay_and_unsupported (test_cli.TestCLI.test_user_input_no_replay_and_unsupported) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.960s
+
+OK
+First observed divergence: CommutativeCancellation (execution 10 of 37).
+Report saved to <temp>/report
+Outcome 00: expected=0.000000000, actual=0.500000000
+Outcome 00: expected=0.000000000, actual=0.000000000
+Outcome 00: expected=0.000000000, actual=0.000000000
+Installed command, affected reproducer, 2.5.1 reproducer, 2.5.2 reproducer exit codes: 1 1 0 0
