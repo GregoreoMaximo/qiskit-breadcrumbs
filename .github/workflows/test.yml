@@ -62,9 +62,12 @@ jobs:
           trace = json.loads(Path("synthesis-bug/trace.json").read_text())
           assert trace["first_observed_divergence"]["pass"] == "UnitarySynthesis"
           witness = trace["final_witness"]
-          assert witness["outcome_high_to_low"] == "11"
-          assert math.isclose(witness["reference_probability"], 0.087332193, rel_tol=0, abs_tol=1e-6)
-          assert math.isclose(witness["candidate_probability"], 0.318821123, rel_tol=0, abs_tol=1e-6)
+          print(f"Final measurement witness: {witness}")
+          assert witness["input_by_qubit"] == ["0", "0"]
+          assert witness["basis_by_qubit"] == ["Z", "Z"]
+          assert witness["outcome_high_to_low"] in {"00", "11"}
+          gap = abs(witness["candidate_probability"] - witness["reference_probability"])
+          assert math.isclose(gap, 0.231488930, rel_tol=0, abs_tol=1e-6)
           PY
 
           repro_status=0

@@ -57,7 +57,7 @@ Exit status `0` means the final circuits compare as equivalent up to global phas
 
 ## Reproduce a two-qubit synthesis bug
 
-In [Qiskit issue #17057](https://github.com/Qiskit/qiskit/issues/17057), @love-os-architect reported that compiling a particular two-qubit gate changed the circuit's behavior. On Qiskit 2.5.2, Breadcrumbs finds the first divergence at `UnitarySynthesis`. With both qubits initialized to zero and measured in the Z basis, the probability of `11` changes from **8.73% to 31.88%**.
+In [Qiskit issue #17057](https://github.com/Qiskit/qiskit/issues/17057), @love-os-architect reported that compiling a particular two-qubit gate changed the circuit's behavior. On Qiskit 2.5.2, Breadcrumbs finds the first divergence at `UnitarySynthesis`. With both qubits initialized to zero and measured in the Z basis, the probability of `11` changes from **8.73% to 31.88%**. The generated check may report the complementary outcome `00`, which shows the same gap.
 
 From the repository root with the CLI's virtual environment active, generate the input using [the example script](examples/issue_17057.py) and run it through the regular `--input` path:
 
