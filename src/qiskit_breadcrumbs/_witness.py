@@ -41,20 +41,24 @@ def in_context(circuit, context):
     return qc
 
 
-def compare(reference, candidate, allow_control=False):
+def compare(reference, candidate, allow_control=False, *, initialized_only=False):
     """Return baseline results, a first witness (or None), and probes run."""
     assert reference.num_qubits == candidate.num_qubits
     assert 1 <= reference.num_qubits <= 3
+    if initialized_only and allow_control:
+        raise ValueError("Initialized-state comparison does not support controlled probes")
     established, probes = {}, 0
     for ctx in (("standalone", "controlled") if allow_control else ("standalone",)):
         a, b = in_context(reference, ctx), in_context(candidate, ctx)
-        established[ctx] = bool(Operator(a).equiv(Operator(b)))
+        established[ctx] = bool(Statevector(a).equiv(Statevector(b)) if initialized_only
+                                else Operator(a).equiv(Operator(b)))
         if established[ctx]:
             continue
         n = a.num_qubits
         # Shortest product preparations first, lexicographic ties fixed.
-        labels_list = sorted(product(INPUTS, repeat=n),
-                             key=lambda labels: sum(x != "0" for x in labels))
+        labels_list = ([("0",) * n] if initialized_only else
+                       sorted(product(INPUTS, repeat=n),
+                              key=lambda labels: sum(x != "0" for x in labels)))
         for labels in labels_list:
             sa, sb = state(a, labels), state(b, labels)
             for bases in product(BASES, repeat=n):

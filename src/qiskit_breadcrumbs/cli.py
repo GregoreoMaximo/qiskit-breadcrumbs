@@ -1,14 +1,14 @@
 """Replay small unitary compiler failures and write a local reproducer."""
 import argparse
-import json
 import sys
 from pathlib import Path
 
 from qiskit import QuantumCircuit, __version__, qpy, transpile
 from qiskit.exceptions import QiskitError
-from qiskit.quantum_info import Operator
 
-from ._trace import equivalent, trace_compilation
+from ._bundle import write_bundle
+from ._guidance import blocked, print_next_step, replay_guidance
+from ._trace import equivalent, trace_compilation, verify_supported
 from ._witness import compare
 
 DEMO_BASIS = ["rz", "sx", "x", "cx"]
@@ -71,35 +71,26 @@ def _read_circuit(args):
     return circuits[0]
 
 
-def _verify_supported(circuit):
-    if not 1 <= circuit.num_qubits <= 3 or circuit.size() > 1000:
-        raise ValueError("expected 1–3 qubits and at most 1,000 top-level instructions")
-    if circuit.num_clbits or circuit.parameters or circuit.layout is not None:
-        raise ValueError("expected a bound unitary circuit with no classical bits or wire mapping")
-    if not Operator(circuit).is_unitary():
-        raise ValueError("only unitary circuits are supported")
-
-
 def _check_output(reference, output):
     if output.layout is not None or output.num_qubits != reference.num_qubits:
         raise ValueError("wire mapping or circuit width changed; cannot compare safely")
 
 
-def _write_bundle(path, reference, summary, settings, witness):
-    # Require a new directory so no existing files can be overwritten.
-    path.mkdir(exist_ok=False)
-    with (path / "input.qpy").open("xb") as f:
-        qpy.dump(reference, f)
-    (path / "trace.json").write_text(json.dumps(summary, indent=2) + "\n")
-    if witness is not None:
-        (path / "repro.py").write_text(REPRO.format(
-            settings=settings, labels=witness["input_by_qubit"],
-            bases=witness["basis_by_qubit"], index=witness["index"],
-        ))
-
-
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="qiskit-breadcrumbs", description=__doc__)
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "isolated":
+        from .isolated import main as isolated_main
+        return isolated_main(argv[1:])
+    if argv and argv[0] == "compare":
+        from .comparison import main as compare_main
+        return compare_main(argv[1:])
+    if argv and argv[0] == "investigate":
+        from .investigation import main as investigate_main
+        return investigate_main(argv[1:])
+    parser = argparse.ArgumentParser(
+        prog="qiskit-breadcrumbs", description=__doc__,
+        epilog="Use 'compare --help' to replay a bundle or 'investigate --help' to capture, compare, and reduce a circuit.",
+    )
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--demo", action="store_true", help="use the historical #16594 circuit")
     group.add_argument("--input", type=Path, help="one trusted local QPY circuit")
@@ -107,7 +98,9 @@ def main(argv=None):
     parser.add_argument("--optimization", type=int, choices=range(4), default=3)
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--out", type=Path, default=Path("breadcrumbs-report"),
-                        help="new output directory, created only for a mismatch")
+                        help="new output directory, created on mismatch or with --report-all")
+    parser.add_argument("--report-all", action="store_true",
+                        help="also save an equivalent result as a report")
     args = parser.parse_args(argv)
     if not args.demo and not args.basis:
         parser.error("--input requires --basis")
@@ -129,11 +122,13 @@ def main(argv=None):
 
     try:
         reference = _read_circuit(args)
-        _verify_supported(reference)
+        verify_supported(reference)
         initial = compile_once(reference)
         _check_output(reference, initial)
-        if equivalent(reference, initial):
-            print("Equivalent final circuit. No troubleshooting replay or report.")
+        matched = equivalent(reference, initial)
+        if matched and not args.report_all:
+            print("Equivalent final circuit under this check.")
+            print_next_step(replay_guidance("equivalent", scope="Full operation up to global phase."))
             return 0
 
         final, checkpoints, boundary = trace_compilation(reference, compile_once)
@@ -142,6 +137,8 @@ def main(argv=None):
             raise ValueError("mismatch did not replay consistently; no pass attribution")
         summary = {
             "qiskit_version": __version__,
+            "status": "equivalent" if matched else "mismatch",
+            "workflow": "preset",
             "compile_settings": settings,
             "comparison": "unitary equivalence up to overall phase",
             "first_observed_divergence": boundary[0] if boundary else None,
@@ -149,7 +146,14 @@ def main(argv=None):
             "boundary_witness": compare(boundary[1], boundary[2])[1] if boundary else None,
             "final_witness": compare(reference, final)[1],
         }
-        _write_bundle(args.out, reference, summary, settings, summary["final_witness"])
+        witness = summary["final_witness"]
+        replay = REPRO.format(settings=settings, labels=witness["input_by_qubit"],
+                             bases=witness["basis_by_qubit"], index=witness["index"]) if witness else None
+        result = write_bundle(args.out, reference, summary, replay=replay)
+        print_next_step(result["guidance"])
+        if matched:
+            print(f"Equivalent final circuit. Report saved to {args.out / 'report.html'}")
+            return 0
         if boundary:
             row = boundary[0]
             print(f"First observed divergence: {row['pass']} (execution {row['index'] + 1} of {len(checkpoints)}).")
@@ -158,9 +162,11 @@ def main(argv=None):
         if summary["final_witness"] is None:
             print("No measurement witness found within this pilot's probe budget.")
         print(f"Report saved to {args.out}")
+        print(f"Open {args.out / 'report.html'} in a browser.")
         return 1
     except (OSError, ValueError, QiskitError) as exc:
         print(f"Unable to compare safely: {exc}", file=sys.stderr)
+        print_next_step(blocked(exc), file=sys.stderr)
         return 2
 
 

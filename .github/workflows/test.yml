@@ -27,7 +27,7 @@ jobs:
       - name: Install with Qiskit 2.5.0 and run tests
         run: |
           python -m pip install . 'qiskit==2.5.0'
-          python -m unittest discover -s tests -v
+          python -m unittest discover -s tests -p test_cli.py -v
 
       - name: Check that the installed demo and generated check fail on 2.5.0
         run: |
@@ -44,7 +44,7 @@ jobs:
           for version in 2.5.1 2.5.2; do
             python -m pip install "qiskit==$version"
             python historical-bug/repro.py
-            python -m unittest discover -s tests -v
+            python -m unittest discover -s tests -p test_cli.py -v
           done
 
       - name: Trace the two-qubit synthesis bug on 2.5.2
@@ -74,8 +74,32 @@ jobs:
           python synthesis-bug/repro.py || repro_status=$?
           test "$repro_status" -eq 1
 
+      - name: Test both HoareOptimizer cases on 2.5.2
+        run: |
+          python -m pip install '.[hoare]' 'qiskit==2.5.2'
+          python -m unittest discover -s tests -p test_isolated.py -v
+
       - name: Run the same synthesis check on 2.6.2
         run: |
           python -m venv .venv-fixed
           .venv-fixed/bin/python -m pip install 'qiskit==2.6.2'
           .venv-fixed/bin/python synthesis-bug/repro.py
+
+      - name: Compare the affected and fixed builds
+        run: |
+          qiskit-breadcrumbs compare synthesis-bug --baseline-python "$(command -v python)" --candidate-python .venv-fixed/bin/python --out synthesis-comparison
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          result = json.loads(Path("synthesis-comparison/comparison.json").read_text())
+          assert result["outcome"] == "restored"
+          assert result["baseline"]["qiskit_version"] == "2.5.2"
+          assert result["baseline"]["status"] == "mismatch"
+          assert result["candidate"]["qiskit_version"] == "2.6.2"
+          assert result["candidate"]["status"] == "match"
+          PY
+
+      - name: Run the full suite with both Qiskit builds
+        run: |
+          BREADCRUMBS_FIXED_PYTHON="$PWD/.venv-fixed/bin/python" python -m unittest discover -s tests -v
