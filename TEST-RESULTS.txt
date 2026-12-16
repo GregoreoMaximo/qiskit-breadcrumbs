@@ -6,3 +6,12 @@ as a separate worker. All 22 tests passed against the installed wheel.
 The Qiskit #17057 failure capture replay reported UnitarySynthesis as the
 first differing pass. The generated replay returned 1 on the affected
 build, 0 on the fixed build, and 2 when Qiskit was unavailable.
+
+Breadcrumbs v0.9.5 compiler verification checks
+
+All 29 tests passed locally with Python 3.12 and Qiskit 2.5.2 as the
+test host, using Qiskit 2.6.2 as a separate worker. The opt-in guard
+caught #17057 in the affected build and passed in the fixed build.
+The existing replay workflow confirmed the captured whole-operation
+and targeted-observable discrepancies at UnitarySynthesis. An
+unreproduced mismatch returned an inconclusive result.

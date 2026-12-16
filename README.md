@@ -298,3 +298,71 @@ environments. Open `ci-report/report.html` to see the first observed
 pass and the next step. Exit 0 means the candidate matched the tested
 reference, 1 means the tested difference persisted or appeared, and 2
 means the check could not complete.
+
+### Opt in to compiler verification in CI
+
+`verified_transpile` calls Qiskit once and checks the result of that
+same call. Enable it where a test requires a behavior-preserving compile.
+The default `verify=False` forwards the call to Qiskit and returns its
+circuit as `result.circuit`. It leaves `result.verification` unset.
+
+This copyable CI step runs the existing #17057 case from a repository
+checkout. Set the current environment to Qiskit 2.5.2 to exercise the
+known failure. The fixed Qiskit 2.6.2 environment passes the same check.
+If running Breadcrumbs inside a fixed or development Qiskit environment,
+install the project's runtime dependencies first, then install
+Breadcrumbs with `--no-deps` to keep that Qiskit build in place.
+
+```sh
+python - <<'PY'
+from runpy import run_path
+from qiskit_breadcrumbs.verification import verified_transpile
+
+circuit = run_path("examples/issue_17057.py")["build_circuit"]()
+result = verified_transpile(
+    circuit,
+    verify=True,
+    out="ci-capture",
+    baseline_version="2.6.2",
+    basis_gates=["cx", "rz", "sx", "x"],
+    optimization_level=0,
+    seed_transpiler=17,
+    atol=1e-9,
+)
+print(result.verification["reason"])
+PY
+```
+
+Use a fresh capture path per test. Pass explicit basis gates,
+optimization level, and transpiler seed so the existing replay can
+restore the exact compiler settings. The opt-in check covers bound,
+layout-free unitary circuits of one to three qubits, with at most 1,000
+input and 4,096 output instructions. Mapped output, changes in circuit
+width, classical bits, and unbound parameters are outside this check.
+
+| Result | Meaning in a verification-enabled test |
+|---|---|
+| **Passed** | The whole-operation error after aligning global phase was within `atol`, or the explicitly selected observable's probability agreed within `atol`. The result records the check and evidence. |
+| **Mismatch** | The selected error exceeded `atol`. `VerificationMismatch` fails the test and the diagnostic bundle records the original circuit, compiler settings, versions, and evidence. |
+| **Not checked** | `VerificationNotChecked` fails the test with the reason. A compile exception propagates with its original type and traceback, including when saving the diagnostic bundle fails. |
+
+For a targeted regression, supply
+`observable=Observable(("0", "0"), ("Z", "Z"), "11")` and import
+`Observable` from the same module. Input labels and bases follow
+qubit order from low to high, and the outcome string follows Qiskit's
+high-to-low bit display order. Agreement covers that outcome alone.
+
+Run the existing replay on the failure directory or its CI ZIP:
+
+```sh
+qiskit-breadcrumbs replay ci-capture --out ci-report
+```
+
+The guard performs no tracing, witness search, reduction, or HTML
+generation. The replay performs the appropriate investigation and
+reports the first observed divergence when the candidate reproduces the
+captured check. A completed candidate check that doesn't confirm the
+captured mismatch is reported as **unreproduced** and exits 2. A setup
+or verification failure is **inconclusive**. Use both interpreter
+overrides to replay a development build in the original environments.
+The guard writes local files and never contacts an external service.

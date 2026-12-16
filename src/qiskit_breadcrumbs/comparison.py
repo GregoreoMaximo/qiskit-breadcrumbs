@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 
 from ._guidance import blocked, print_next_step, replay_guidance
 from ._witness import BASES, INPUTS, TOL
+from .capture import validate_tolerance
 
 
 OUTCOMES = {
@@ -57,6 +58,14 @@ def _read_bundle(directory):
             or type(settings["seed_transpiler"]) is not int or settings["seed_transpiler"] < 0):
         raise ValueError("Invalid preset compiler settings")
     witness = trace.get("final_witness")
+    _validate_witness(witness)
+    validate_tolerance(trace.get("measurement_atol", TOL))
+    if trace.get("measurement_atol", TOL) is None:
+        raise ValueError("The measurement tolerance must be a number.")
+    return trace, data
+
+
+def _validate_witness(witness):
     if not isinstance(witness, dict) or witness.get("context") != "standalone":
         raise ValueError("This bundle has no supported final measurement witness")
     labels, bases, index = (witness.get(key) for key in ("input_by_qubit", "basis_by_qubit", "index"))
@@ -66,7 +75,6 @@ def _read_bundle(directory):
             or witness.get("outcome_high_to_low") != format(index, f"0{len(labels)}b")
             or not _probability(witness.get("reference_probability"))):
         raise ValueError("Invalid measurement witness")
-    return trace, data
 
 
 _WORKER_FILES = ("_replay_worker.py", "_trace.py", "_witness.py", "_guidance.py", "_operator_check.py")
@@ -124,12 +132,13 @@ def _run(python, trace, data, timeout):
         return {**result, "status": "unavailable",
                 "error": result.get("error", "The replay produced no measurement witness")}
     stored = trace["final_witness"]["reference_probability"]
-    if not isclose(result["reference_probability"], stored, abs_tol=TOL, rel_tol=0):
+    tolerance = trace.get("measurement_atol", TOL)
+    if not isclose(result["reference_probability"], stored, abs_tol=tolerance, rel_tol=0):
         return {**result, "status": "unavailable",
                 "error_code": "reference_changed",
                 "error": "The input circuit's probability differs from the stored reference"}
     result["status"] = "match" if isclose(
-        result["observed_probability"], stored, abs_tol=TOL, rel_tol=0) else "mismatch"
+        result["observed_probability"], stored, abs_tol=tolerance, rel_tol=0) else "mismatch"
     return result
 
 
@@ -205,7 +214,7 @@ def main(argv=None):
         candidate = _run(args.candidate_python, trace, data, args.timeout)
         outcome = _outcome(baseline, candidate)
         report = {"schema_version": 1, "breadcrumbs_version": version("qiskit-breadcrumbs-pilot"),
-                  "outcome": outcome, "tolerance": TOL, "input_sha256": trace["input_sha256"],
+                  "outcome": outcome, "tolerance": trace.get("measurement_atol", TOL), "input_sha256": trace["input_sha256"],
                   "witness": trace["final_witness"], "compile_settings": trace["compile_settings"],
                   "baseline": baseline, "candidate": candidate}
         report["guidance"] = replay_guidance(outcome, scope="Recorded measurement under the saved compiler settings.",

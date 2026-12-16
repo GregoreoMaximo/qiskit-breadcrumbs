@@ -9,7 +9,7 @@ from qiskit.exceptions import QiskitError
 from ._bundle import write_bundle
 from ._guidance import blocked, print_next_step, replay_guidance
 from ._trace import equivalent, trace_compilation, verify_supported
-from ._witness import compare
+from ._witness import TOL, compare
 
 DEMO_BASIS = ["rz", "sx", "x", "cx"]
 
@@ -50,7 +50,7 @@ def probability(circuit):
 
 expected, actual = probability(reference), probability(candidate)
 print(f"Outcome {{i:0{{len(labels)}}b}}: expected={{expected:.9f}}, actual={{actual:.9f}}")
-if not isclose(expected, actual, rel_tol=0, abs_tol=1e-6):
+if not isclose(expected, actual, rel_tol=0, abs_tol={atol!r}):
     raise SystemExit(1)
 '''
 
@@ -153,7 +153,7 @@ def main(argv=None):
         }
         witness = summary["final_witness"]
         replay = REPRO.format(settings=settings, labels=witness["input_by_qubit"],
-                             bases=witness["basis_by_qubit"], index=witness["index"]) if witness else None
+                             bases=witness["basis_by_qubit"], index=witness["index"], atol=TOL) if witness else None
         result = write_bundle(args.out, reference, summary, replay=replay)
         print_next_step(result["guidance"])
         if matched:

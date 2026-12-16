@@ -23,8 +23,21 @@ def run(directory):
     def compile_once(circuit, callback=None):
         return transpile(circuit, callback=callback, **trace["compile_settings"])
 
+    trace_options = {}
+    if "measurement_atol" in trace:
+        from math import isclose
+
+        witness = trace["final_witness"]
+        labels, bases, index = (witness[key] for key in ("input_by_qubit", "basis_by_qubit", "index"))
+        reference_probability = float(distribution(state(reference, labels), bases)[index])
+
+        def matches_selected_outcome(_, current):
+            observed_probability = float(distribution(state(current, labels), bases)[index])
+            return isclose(reference_probability, observed_probability, rel_tol=0, abs_tol=trace["measurement_atol"])
+
+        trace_options["comparator"] = matches_selected_outcome
     if trace.get("track_boundary"):
-        candidate, checkpoints, boundary = trace_compilation(reference, compile_once)
+        candidate, checkpoints, boundary = trace_compilation(reference, compile_once, **trace_options)
         observed_pass = boundary[0] if boundary else None
     else:
         candidate, checkpoints, observed_pass = compile_once(reference), [], None

@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 from io import BytesIO
 import json
+from math import isfinite
 from pathlib import Path
 import re
 import subprocess
@@ -16,8 +17,8 @@ from qiskit import qpy
 from qiskit.exceptions import QiskitError
 
 from ._guidance import blocked, print_next_step
-from .capture import DEPENDENCIES, RELEASE, validate_settings, validate_tolerance
-from .comparison import _read_bounded
+from .capture import DEPENDENCIES, QISKIT_VERSION, RELEASE, validate_settings, validate_tolerance
+from .comparison import _probability, _read_bounded, _validate_witness
 from .investigation import CONCLUSIONS, investigate
 
 
@@ -51,8 +52,9 @@ def _read_capture(path):
     manifest = json.loads(manifest_bytes)
     if not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1:
         raise ValueError("Expected a Breadcrumbs failure capture with schema version 1.")
-    if any(not isinstance(manifest.get(field), str) or not RELEASE.fullmatch(manifest[field])
-           for field in ("baseline_qiskit", "candidate_qiskit", "capture_python")):
+    if (not isinstance(manifest.get("capture_python"), str) or not RELEASE.fullmatch(manifest["capture_python"])
+            or any(not isinstance(manifest.get(field), str) or not QISKIT_VERSION.fullmatch(manifest[field])
+                   for field in ("baseline_qiskit", "candidate_qiskit"))):
         raise ValueError("The capture contains an invalid Python or Qiskit version.")
     pins = manifest.get("candidate_dependencies")
     if (not isinstance(pins, dict) or any(name not in DEPENDENCIES or not isinstance(value, str)
@@ -65,7 +67,36 @@ def _read_capture(path):
     circuits = qpy.load(BytesIO(payload))
     if len(circuits) != 1:
         raise ValueError("Expected one circuit in the captured input.")
+    _validate_verification(manifest, circuits[0].num_qubits)
     return manifest, circuits[0]
+
+
+def _validate_verification(manifest, width):
+    evidence = manifest.get("verification")
+    if evidence is None:
+        return
+    if not isinstance(evidence, dict) or evidence.get("status") not in ("not_checked", "mismatch"):
+        raise ValueError("Invalid verification evidence.")
+    if evidence["status"] == "not_checked":
+        return
+    tolerance = evidence.get("absolute_tolerance")
+    validate_tolerance(tolerance)
+    if tolerance is None:
+        raise ValueError("The captured verification is missing its tolerance.")
+    if evidence.get("check") == "whole_operation":
+        error = evidence.get("operator_error")
+        if (manifest.get("operator_atol") != tolerance or type(error) not in (int, float)
+                or not isfinite(error) or error <= tolerance):
+            raise ValueError("Invalid whole-operation mismatch evidence.")
+    elif evidence.get("check") == "observable":
+        witness = evidence.get("witness")
+        _validate_witness(witness)
+        observed = witness.get("candidate_probability")
+        if (manifest.get("operator_atol") is not None or len(witness["input_by_qubit"]) != width
+                or not _probability(observed) or abs(observed - witness["reference_probability"]) <= tolerance):
+            raise ValueError("Invalid observable mismatch evidence.")
+    else:
+        raise ValueError("Unknown captured verification check.")
 
 
 def _prepare(folder, qiskit_version, pins):
@@ -109,10 +140,14 @@ def _run_replay(manifest, circuit, baseline, candidate, out):
     environments = {"baseline": _describe(baseline, manifest["baseline_qiskit"]),
                     "candidate": _describe(candidate, manifest["candidate_qiskit"])}
     settings = manifest["compile_settings"]
+    verification = manifest.get("verification") or {}
+    mismatch = verification if verification.get("status") == "mismatch" else None
+    if verification.get("reason_code") == "compile_error":
+        print("The original capture recorded a compiler execution error. This replay performs a behavioral check.")
     result = investigate(circuit, baseline_python=baseline, candidate_python=candidate,
                          basis_gates=settings["basis_gates"], optimization_level=settings["optimization_level"],
                          seed_transpiler=settings["seed_transpiler"], operator_atol=manifest.get("operator_atol"),
-                         out=out)
+                         out=out, verification=mismatch)
     evidence = {"capture": manifest, "replay_environments": environments}
     (out / "replay-environments.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     return result
@@ -134,6 +169,9 @@ def main(argv=None):
         if args.baseline_python:
             result = _run_replay(manifest, circuit, args.baseline_python, args.candidate_python, args.out)
         else:
+            if not all(RELEASE.fullmatch(manifest[field]) for field in ("baseline_qiskit", "candidate_qiskit")):
+                raise ValueError("For a development build, supply the two original Python environments with "
+                                 "--baseline-python and --candidate-python.")
             with TemporaryDirectory(prefix="breadcrumbs-envs-") as temp:
                 baseline = _prepare(Path(temp) / "baseline", manifest["baseline_qiskit"], {})
                 candidate = _prepare(Path(temp) / "candidate", manifest["candidate_qiskit"],
@@ -150,4 +188,4 @@ def main(argv=None):
     print(CONCLUSIONS[result["outcome"]])
     print_next_step(result["guidance"])
     print(f"Open {args.out / 'report.html'}")
-    return 0 if result["outcome"] in ("equivalent", "restored") else 2 if result["outcome"] == "unavailable" else 1
+    return 0 if result["outcome"] in ("equivalent", "restored") else 2 if result["outcome"] in ("unavailable", "unreproduced") else 1

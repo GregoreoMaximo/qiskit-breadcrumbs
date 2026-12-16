@@ -18,6 +18,10 @@ from qiskit.exceptions import QiskitError
 
 DEPENDENCIES = ("dill", "numpy", "rustworkx", "scipy", "stevedore", "symengine", "typing-extensions")
 RELEASE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+QISKIT_VERSION = re.compile(
+    r"[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?(?:\.post[0-9]+)?"
+    r"(?:\.dev[0-9]+)?(?:\+[a-zA-Z0-9]+(?:[._-][a-zA-Z0-9]+)*)?"
+)
 
 
 def validate_settings(settings):
@@ -60,6 +64,40 @@ def _save_capture(out, manifest, payload):
         bundle.rename(out)
 
 
+def _capture_settings(baseline_version, settings, operator_atol, *, allow_development=False):
+    candidate_version = version("qiskit")
+    pattern = QISKIT_VERSION if allow_development else RELEASE
+    if any(not isinstance(value, str) or not pattern.fullmatch(value)
+           for value in (baseline_version, candidate_version)):
+        raise ValueError("Specify a valid Qiskit version for each build.")
+    validate_settings(settings)
+    validate_tolerance(operator_atol)
+
+
+def _payload(circuit, *, compatible=False):
+    buffer = BytesIO()
+    options = {"version": qpy.QPY_COMPATIBILITY_VERSION} if compatible else {}
+    qpy.dump(circuit, buffer, **options)
+    payload = buffer.getvalue()
+    if len(payload) > 1_000_000:
+        raise ValueError("Replay input must be at most 1 MB as QPY.")
+    return payload
+
+
+def _record_failure(out, payload, baseline_version, settings, operator_atol, failure, *, verification=None):
+    """Write the same capture format for failed tests and compiler verification."""
+    candidate_version = version("qiskit")
+    manifest = {"schema_version": 1,
+                "baseline_qiskit": baseline_version, "candidate_qiskit": candidate_version,
+                "capture_python": platform.python_version(), "candidate_dependencies": _candidate_dependencies(),
+                "compile_settings": {**settings, "basis_gates": list(settings["basis_gates"])},
+                "operator_atol": operator_atol}
+    manifest.update(failure_type=type(failure).__name__, input_sha256=sha256(payload).hexdigest())
+    if verification is not None:
+        manifest["verification"] = verification
+    _save_capture(Path(out), manifest, payload)
+
+
 @contextmanager
 def capture_on_failure(circuit, *, out, baseline_version, basis_gates, optimization_level=3,
                        seed_transpiler=17, operator_atol=None):
@@ -68,41 +106,26 @@ def capture_on_failure(circuit, *, out, baseline_version, basis_gates, optimizat
     Pass the settings yielded by the context manager to Qiskit's transpile.
     The original test exception is raised again after capture.
     """
-    candidate_version = version("qiskit")
-    if any(not isinstance(value, str) or not RELEASE.fullmatch(value)
-           for value in (baseline_version, candidate_version)):
-        raise ValueError("The capture requires two released Qiskit versions in X.Y.Z form.")
     if not isinstance(basis_gates, (list, tuple)):
         raise ValueError("Pass basis gates as a list or tuple of gate names.")
     settings = {"basis_gates": list(basis_gates), "optimization_level": optimization_level,
                 "seed_transpiler": seed_transpiler}
-    validate_settings(settings)
-    validate_tolerance(operator_atol)
+    _capture_settings(baseline_version, settings, operator_atol)
     capture_error = None
     try:
-        buffer = BytesIO()
-        qpy.dump(circuit, buffer)
-        payload = buffer.getvalue()
-        if len(payload) > 1_000_000:
-            raise ValueError("Replay input must be at most 1 MB as QPY.")
+        payload = _payload(circuit)
     except (QiskitError, ValueError, TypeError) as error:
         capture_error = error
 
-    manifest = {"schema_version": 1,
-                "baseline_qiskit": baseline_version, "candidate_qiskit": candidate_version,
-                "capture_python": platform.python_version(), "candidate_dependencies": _candidate_dependencies(),
-                "compile_settings": {**settings, "basis_gates": list(settings["basis_gates"])},
-                "operator_atol": operator_atol}
+    captured_settings = {**settings, "basis_gates": list(settings["basis_gates"])}
     try:
         yield settings
     except Exception as failure:
-        manifest["failure_type"] = type(failure).__name__
         if capture_error is not None:
             print(f"Breadcrumbs could not capture the test input. {capture_error}", file=sys.stderr)
             raise
-        manifest["input_sha256"] = sha256(payload).hexdigest()
         try:
-            _save_capture(Path(out), manifest, payload)
+            _record_failure(out, payload, baseline_version, captured_settings, operator_atol, failure)
         except OSError as error:
             print(f"Breadcrumbs could not save the capture. {error}", file=sys.stderr)
         else:

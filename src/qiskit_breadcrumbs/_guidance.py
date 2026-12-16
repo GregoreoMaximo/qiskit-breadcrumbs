@@ -51,6 +51,10 @@ def replay_guidance(outcome, *, first=None, replay=None, scope, operator_differs
             return blocked("The comparison returned no usable result.")
         return {**details[0], "reason": " ".join(dict.fromkeys(item["reason"] for item in details)),
                 "next_step": " ".join(dict.fromkeys(item["next_step"] for item in details))}
+    if outcome == "unreproduced":
+        return {"verdict": "inconclusive", "reason_code": "unreproduced",
+                "reason": "The candidate did not reproduce the captured mismatch.",
+                "next_step": "Compare the captured and replayed environments and repeat the original check."}
     if outcome == "baseline_not_reproduced":
         return {"verdict": "inconclusive", "reason_code": "baseline_not_reproduced",
                 "reason": "The baseline did not reproduce the saved difference.",

@@ -20,6 +20,7 @@ from ._guidance import blocked, print_next_step, replay_guidance
 from ._trace import verify_supported
 from ._witness import TOL
 from .cli import REPRO
+from .capture import _payload
 from .comparison import _WORKER_FILES, _invoke, _outcome, _read_bounded, _run
 
 
@@ -29,6 +30,7 @@ CONCLUSIONS = {
     "persists": "Both builds disagree with the recorded reference.",
     "baseline_not_reproduced": "The baseline mismatch did not reproduce.",
     "equivalent": "Both builds matched the input operator up to global phase under the tested settings.",
+    "unreproduced": "The candidate did not reproduce the captured verification mismatch.",
     "unavailable": "The investigation could not establish a comparable result for both builds.",
 }
 
@@ -46,15 +48,17 @@ def _discover(python, settings, payload, timeout):
     return _invoke(python, {"compile_settings": settings, "track_boundary": True}, payload, timeout)
 
 
-def _compare(python, settings, witness, payload, timeout, trace=False):
-    return _run(python, {"compile_settings": settings, "final_witness": witness,
-                         "track_boundary": trace}, payload, timeout)
+def _compare(python, settings, witness, payload, timeout, *, trace=False, measurement_atol=None):
+    request = {"compile_settings": settings, "final_witness": witness, "track_boundary": trace}
+    if measurement_atol is not None:
+        request["measurement_atol"] = measurement_atol
+    return _run(python, request, payload, timeout)
 
 
-def _preserves(original, trial):
+def _preserves(original, trial, atol=TOL):
     if original["status"] != trial["status"]:
         return False
-    if not isclose(original["observed_probability"], trial["observed_probability"], abs_tol=TOL, rel_tol=0):
+    if not isclose(original["observed_probability"], trial["observed_probability"], abs_tol=atol, rel_tol=0):
         return False
     before = original.get("first_observed_divergence") or {}
     after = trial.get("first_observed_divergence") or {}
@@ -90,17 +94,17 @@ def _reduce(circuit, probe, budget):
     return current, outcome, tried, accepted
 
 
-def _save_replay(out, circuit, settings, witness, baseline, candidate, failing_key):
+def _save_replay(out, circuit, settings, witness, baseline, candidate, failing_key, atol=TOL):
     failed = {"baseline": baseline, "candidate": candidate}[failing_key]
     replay = REPRO.format(settings=settings, labels=witness["input_by_qubit"],
-                         bases=witness["basis_by_qubit"], index=witness["index"])
+                         bases=witness["basis_by_qubit"], index=witness["index"], atol=atol)
     recorded_witness = {**witness, "candidate_probability": failed["observed_probability"]}
     write_bundle(out, circuit, {
         "qiskit_version": failed["qiskit_version"], "status": "mismatch", "workflow": "preset",
         "compile_settings": settings, "comparison": "Recorded measurement on the selected input",
         "first_observed_divergence": failed.get("first_observed_divergence"),
         "checkpoints": failed.get("checkpoints", []), "boundary_witness": None,
-        "final_witness": recorded_witness,
+        "final_witness": recorded_witness, "measurement_atol": atol,
     }, replay=replay)
 
 
@@ -117,8 +121,26 @@ raise SystemExit(int(error > tolerance))
 """
 
 
+def _confirm(verification, candidate):
+    if verification is None:
+        return None
+    if candidate["status"] == "unavailable":
+        return "unreproduced" if candidate.get("error_code") == "reference_changed" else "inconclusive"
+    if candidate["status"] != "mismatch":
+        return "unreproduced"
+    if verification["check"] == "whole_operation":
+        expected = {"operator_error": verification["operator_error"]}
+    else:
+        witness = verification["witness"]
+        expected = {"reference_probability": witness["reference_probability"],
+                    "observed_probability": witness["candidate_probability"]}
+    tolerance = verification["absolute_tolerance"]
+    return "confirmed" if all(isclose(candidate[key], value, rel_tol=0, abs_tol=tolerance)
+                              for key, value in expected.items()) else "unreproduced"
+
+
 def _operator_investigation(out, settings, payload, pipeline, tolerance, baseline_python,
-                            candidate_python, timeout):
+                            candidate_python, timeout, verification):
     fingerprint = sha256(payload).hexdigest()
     request = {"compile_settings": settings, "operator_atol": tolerance, "input_sha256": fingerprint}
     if pipeline is not None:
@@ -131,10 +153,15 @@ def _operator_investigation(out, settings, payload, pipeline, tolerance, baselin
             outcome = "equivalent"
         elif candidate["status"] == "mismatch":
             outcome = "new_mismatch"
-    mismatch = candidate if outcome == "new_mismatch" else baseline
-    first = mismatch.get("first_observed_divergence") if mismatch["status"] == "mismatch" else None
+    confirmation = _confirm(verification, candidate)
+    if confirmation == "unreproduced":
+        outcome = confirmation
+    mismatch = candidate if confirmation == "confirmed" or outcome == "new_mismatch" else baseline
+    first = (mismatch.get("first_observed_divergence") if mismatch["status"] == "mismatch"
+             and confirmation not in ("unreproduced", "inconclusive") else None)
     replay_dir = None
-    if any(row["status"] == "mismatch" for row in (baseline, candidate)):
+    if confirmation == "confirmed" or (confirmation is None and
+            any(row["status"] == "mismatch" for row in (baseline, candidate))):
         replay_dir = "operator-replay"
         folder = out / replay_dir
         folder.mkdir()
@@ -157,6 +184,7 @@ def _operator_investigation(out, settings, payload, pipeline, tolerance, baselin
     scope = (f"Whole operation up to global phase. Maximum absolute matrix-entry error "
              f"with absolute tolerance {tolerance:g} and no relative tolerance.")
     return {"outcome": outcome, "baseline": baseline, "candidate": candidate, "witness": None,
+            **({"verification_replay": confirmation} if confirmation else {}),
             "first_observed_divergence": first, "replay_directory": replay_dir,
             "operator_check": {"absolute_tolerance": tolerance, "relative_tolerance": 0,
                                "metric": "max_absolute_phase_aligned_entry_error"},
@@ -189,6 +217,9 @@ def _write_handoff(out, report):
             measurement = f", operator error {row['operator_error']:.6g}"
         note = f" ({row['error']})" if row.get("error") else ""
         evidence.append(f"{label}: Qiskit {row.get('qiskit_version', 'unknown')}, {status_labels[row['status']]}{measurement}{note}.")
+    confirmation = report.get("verification_replay")
+    if confirmation:
+        evidence.append(f"Captured verification mismatch replay: {confirmation}.")
     divergence = report["first_observed_divergence"]
     if divergence:
         evidence.append(f"First observed divergence: {divergence['pass']} at callback {divergence['index'] + 1}.")
@@ -223,6 +254,8 @@ def _write_handoff(out, report):
     measurement = (f'<p>Outcome <code>{escape(witness["outcome_high_to_low"])}</code> · '
                    f'Reference <strong>{witness["reference_probability"]:.2%}</strong></p>'
                    if witness else "")
+    confirmation_note = (f'<p>Captured verification mismatch replay: {escape(confirmation)}.</p>'
+                         if confirmation else "")
     first = (f'<p>First observed divergence: <code>{escape(divergence["pass"])}</code>, '
              f'callback {divergence["index"] + 1}.</p>' if divergence else "")
     html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -236,7 +269,7 @@ h1{{line-height:1.18}} a{{color:#514078}} .cards{{display:grid;gap:1rem;
 grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}}
 .card{{padding:1rem;background:#fff;border:1px solid #ded7ec;border-radius:.65rem}}.card h2{{margin:0}}
 </style></head><body><main><header><p>Qiskit Breadcrumbs · Upgrade investigation</p>
-<h1>{escape(conclusion)}</h1></header>{measurement}<div class="cards">{''.join(cards)}</div>
+<h1>{escape(conclusion)}</h1></header>{confirmation_note}{measurement}<div class="cards">{''.join(cards)}</div>
 {first}<h2>Next step</h2><p>{escape(guidance["reason"])}</p><p>{escape(guidance["next_step"])}</p>
 <h2>Circuit reduction</h2><p><strong>{escape(headline)}</strong></p><p>{escape(reduction["note"])}</p>
 <h2>Run or share the evidence</h2><p>{escape(detail).replace('`', '')}</p><p>{links}</p>
@@ -246,7 +279,7 @@ grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}}
 
 def investigate(circuit, *, baseline_python, candidate_python, basis_gates, optimization_level,
                 seed_transpiler, out, budget=24, timeout=30, operator_atol=None,
-                pipeline_file=None, factory="build_pass_manager"):
+                pipeline_file=None, factory="build_pass_manager", verification=None):
     """Capture a trusted small circuit and automate a two-build preset investigation."""
     started = perf_counter()
     verify_supported(circuit)
@@ -270,13 +303,13 @@ def investigate(circuit, *, baseline_python, candidate_python, basis_gates, opti
             raise ValueError("Supply a gate basis, optimization level 0–3 and nonnegative seed")
         settings = {"basis_gates": list(basis_gates), "optimization_level": optimization_level,
                     "seed_transpiler": seed_transpiler}
-    payload = _qpy(circuit)
+    payload = _payload(circuit, compatible=True) if verification else _qpy(circuit)
     out = Path(out)
     out.mkdir()
     (out / "captured.qpy").write_bytes(payload)
     if operator_atol is not None:
         report = _operator_investigation(out, settings, payload, pipeline, operator_atol,
-                                         baseline_python, candidate_python, timeout)
+                                         baseline_python, candidate_python, timeout, verification)
         report.update(schema_version=1, breadcrumbs_version=version("qiskit-breadcrumbs-pilot"),
                       input_sha256=sha256(payload).hexdigest(), compile_settings=settings,
                       elapsed_seconds=round(perf_counter() - started, 3),
@@ -284,47 +317,53 @@ def investigate(circuit, *, baseline_python, candidate_python, basis_gates, opti
                                  "budget": 0, "attempts": 0, "accepted": 0, "unavailable_comparisons": 0,
                                  "note": "Whole-operation mode preserves the captured circuit for replay."})
         return _save_handoff(out, report)
-    baseline = _discover(baseline_python, settings, payload, timeout)
-    witness = baseline.get("final_witness")
+    measurement_atol = verification["absolute_tolerance"] if verification else None
+    tolerance = measurement_atol if measurement_atol is not None else TOL
+    witness = verification["witness"] if verification else None
     if witness is None:
-        candidate = _discover(candidate_python, settings, payload, timeout)
-        witness = candidate.get("final_witness")
-    else:
-        candidate = None
+        baseline = _discover(baseline_python, settings, payload, timeout)
+        witness = baseline.get("final_witness")
+        if witness is None:
+            candidate = _discover(candidate_python, settings, payload, timeout)
+            witness = candidate.get("final_witness")
     if witness is not None:
-        baseline = _compare(baseline_python, settings, witness, payload, timeout, trace=True)
-        candidate = _compare(candidate_python, settings, witness, payload, timeout, trace=True)
+        baseline = _compare(baseline_python, settings, witness, payload, timeout, trace=True, measurement_atol=measurement_atol)
+        candidate = _compare(candidate_python, settings, witness, payload, timeout, trace=True, measurement_atol=measurement_atol)
         outcome = _outcome(baseline, candidate)
         if baseline["status"] == "match" and candidate["status"] == "mismatch":
             outcome = "new_mismatch"
     else:
         outcome = ("equivalent" if baseline["status"] == candidate["status"] == "no_witness"
                    else "unavailable")
-    failing_key = "candidate" if outcome == "new_mismatch" else "baseline"
+    confirmation = _confirm(verification, candidate)
+    if confirmation == "unreproduced":
+        outcome = confirmation
+    failing_key = "candidate" if confirmation == "confirmed" or outcome == "new_mismatch" else "baseline"
     failure = {"baseline": baseline, "candidate": candidate}[failing_key]
     replay_dir = None
     retained, attempts, accepted, errors = circuit, 0, 0, 0
-    if witness is not None and failure["status"] == "mismatch":
+    if (witness is not None and failure["status"] == "mismatch"
+            and confirmation not in ("unreproduced", "inconclusive")):
         replay_dir = "original-replay"
-        _save_replay(out / replay_dir, circuit, settings, witness, baseline, candidate, failing_key)
+        _save_replay(out / replay_dir, circuit, settings, witness, baseline, candidate, failing_key, tolerance)
     if outcome in ("restored", "new_mismatch"):
         def probe(trial):
             nonlocal errors
-            trial_payload = _qpy(trial)
-            trial_base = _compare(baseline_python, settings, witness, trial_payload, timeout, trace=True)
+            trial_payload = _payload(trial, compatible=True) if verification else _qpy(trial)
+            trial_base = _compare(baseline_python, settings, witness, trial_payload, timeout, trace=True, measurement_atol=measurement_atol)
             if trial_base["status"] == "unavailable" and trial_base.get("error_code") != "reference_changed":
                 errors += 1
-            if not _preserves(baseline, trial_base):
+            if not _preserves(baseline, trial_base, tolerance):
                 return None
-            trial_candidate = _compare(candidate_python, settings, witness, trial_payload, timeout, trace=True)
+            trial_candidate = _compare(candidate_python, settings, witness, trial_payload, timeout, trace=True, measurement_atol=measurement_atol)
             if trial_candidate["status"] == "unavailable" and trial_candidate.get("error_code") != "reference_changed":
                 errors += 1
-            return (trial_base, trial_candidate) if _preserves(candidate, trial_candidate) else None
+            return (trial_base, trial_candidate) if _preserves(candidate, trial_candidate, tolerance) else None
 
         retained, last, attempts, accepted = _reduce(circuit, probe, budget)
         if last is not None:
             replay_dir = "reduced-replay"
-            _save_replay(out / replay_dir, retained, settings, witness, *last, failing_key)
+            _save_replay(out / replay_dir, retained, settings, witness, *last, failing_key, tolerance)
         note = ("Smallest circuit found in this deletion search. Tests preserved the reference, "
                 "both measured results and the first observed pass where recorded. A pass name alone "
                 "does not establish the same root cause.")
@@ -335,13 +374,17 @@ def investigate(circuit, *, baseline_python, candidate_python, basis_gates, opti
     report = {"schema_version": 1, "breadcrumbs_version": version("qiskit-breadcrumbs-pilot"),
               "outcome": outcome, "compile_settings": settings, "input_sha256": sha256(payload).hexdigest(),
               "witness": witness, "baseline": baseline, "candidate": candidate, "replay_directory": replay_dir,
-              "first_observed_divergence": failure.get("first_observed_divergence"),
+              "first_observed_divergence": (failure.get("first_observed_divergence")
+                                            if confirmation not in ("unreproduced", "inconclusive") else None),
+              **({"verification_replay": confirmation, "measurement_atol": tolerance} if confirmation else {}),
               "reduction": {"original_operations": circuit.size(), "retained_operations": retained.size(),
                             "budget": budget, "attempts": attempts, "accepted": accepted,
                             "unavailable_comparisons": errors, "note": note},
               "elapsed_seconds": round(perf_counter() - started, 3)}
     scope = ("Recorded measurement under the saved compiler settings." if witness is not None
              else "Full operation up to global phase at the compiler check's default numerical tolerance.")
+    if measurement_atol is not None:
+        scope += f" Absolute tolerance {tolerance:g}."
     report["guidance"] = replay_guidance(outcome, first=report["first_observed_divergence"],
                                          replay=f"python {replay_dir}/repro.py" if replay_dir else None,
                                          scope=scope, errors=(baseline, candidate))

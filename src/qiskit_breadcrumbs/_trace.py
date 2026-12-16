@@ -19,8 +19,10 @@ def verify_supported(circuit, *, gate_limit=1000, limit_code="input_gate_budget"
         raise CheckBlocked("classical_control", "Classical bits remain in the circuit being compared.")
     if circuit.parameters:
         raise CheckBlocked("parameters", "The circuit has unbound parameters.")
-    if not Operator(circuit).is_unitary():
+    operation = Operator(circuit)
+    if not operation.is_unitary():
         raise CheckBlocked("nonunitary", "The circuit is not unitary.")
+    return operation
 
 
 def equivalent(reference, candidate):
