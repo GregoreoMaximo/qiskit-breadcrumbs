@@ -7,7 +7,7 @@ from qiskit.circuit.library import UnitaryGate
 from qiskit.quantum_info import Operator
 
 
-def main():
+def build_circuit():
     core = QuantumCircuit(2)
     core.rxx(-1.2, 0, 1)
     core.ryy(-0.6, 0, 1)
@@ -15,8 +15,12 @@ def main():
 
     circuit = QuantumCircuit(2)
     circuit.append(UnitaryGate(Operator(core).data), [0, 1])
+    return circuit
+
+
+def main():
     with Path("issue-17057.qpy").open("xb") as output:
-        qpy.dump(circuit, output)
+        qpy.dump(build_circuit(), output)
 
 
 if __name__ == "__main__":

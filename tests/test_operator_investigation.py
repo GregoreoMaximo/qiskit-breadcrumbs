@@ -60,6 +60,15 @@ class OperatorInvestigationTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=15)
                 self.assertEqual(replay.returncode, 1, replay.stderr)
                 self.assertIn("tolerance=1e-09", replay.stdout)
+            broken = subprocess.run([sys.executable, "-I", "-S", str(replay_path)], cwd=path,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(broken.returncode, 2, broken.stderr)
+            self.assertIn("Inconclusive", broken.stderr)
+            (replay_path.parent / "input.qpy").write_bytes(b"corrupt")
+            broken = subprocess.run([sys.executable, "-I", str(replay_path)], cwd=path,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(broken.returncode, 2, broken.stderr)
+            self.assertIn("input.qpy differs from its recorded SHA-256", broken.stderr)
             loose = subprocess.run(command[:-1] + [str(path / "loose"), "--operator-atol", "1e-5"],
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(loose.returncode, 0, loose.stderr)

@@ -7,10 +7,30 @@ from io import BytesIO
 import json
 import platform
 from pathlib import Path
+from textwrap import indent
 
 from qiskit import qpy
 
 from ._guidance import replay_guidance
+
+
+def render_replay(source, hashes):
+    """Guard a standalone replay so an invalid result exits 2."""
+    guard = f"""from hashlib import sha256
+from pathlib import Path
+import sys
+
+try:
+    bundle = Path(__file__).resolve().parent
+    for name, expected in {hashes!r}.items():
+        if sha256((bundle / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"{{name}} differs from its recorded SHA-256.")
+"""
+    footer = """except Exception as error:
+    print(f"Inconclusive. {error}", file=sys.stderr)
+    raise SystemExit(2)
+"""
+    return guard + indent(source.rstrip() + "\n", "    ") + footer
 
 
 def render_html(summary, has_replay, has_pipeline):
@@ -42,7 +62,7 @@ def render_html(summary, has_replay, has_pipeline):
         for row in summary["checkpoints"]
     )
     replay = ("<p>From this bundle directory, run <code>python repro.py</code>. Exit 1 means "
-              "the recorded observable still differs. Exit 0 means it matches on the tested build.</p>"
+              "the recorded observable differs. Exit 0 means it matches. Exit 2 means the replay could not complete.</p>"
               if has_replay else "<p>This bundle has no failing-witness replay script.</p>")
     if has_pipeline:
         replay += ("<p>The isolated replay uses the bundled Python pipeline. Review and run it only "
@@ -114,5 +134,8 @@ def write_bundle(path, circuit, summary, *, replay=None, pipeline=None):
     if pipeline is not None:
         (path / "pipeline.py").write_bytes(pipeline)
     if replay is not None:
-        (path / "repro.py").write_text(replay, encoding="utf-8")
+        hashes = {"input.qpy": summary["input_sha256"]}
+        if pipeline is not None:
+            hashes["pipeline.py"] = summary["pipeline_sha256"]
+        (path / "repro.py").write_text(render_replay(replay, hashes), encoding="utf-8")
     return summary

@@ -1,0 +1,47 @@
+name: Breadcrumbs capture and replay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install Breadcrumbs on the affected Qiskit release
+        run: python -m pip install . qiskit==2.5.2
+      - name: Capture the failing compiler test
+        run: |
+          status=0
+          python examples/ci_failure.py --out ci-capture || status=$?
+          test "$status" -eq 1
+          test -f ci-capture/capture.json
+      - name: Replay with clean Qiskit environments
+        run: |
+          status=0
+          qiskit-breadcrumbs replay ci-capture --out ci-report || status=$?
+          test "$status" -eq 1
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path("ci-report/investigation.json").read_text())
+          assert report["outcome"] == "new_mismatch"
+          assert report["first_observed_divergence"]["pass"] == "UnitarySynthesis"
+          PY
+      - name: Save the captured circuit and replay report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: breadcrumbs-qiskit-17057
+          path: |
+            ci-capture/
+            ci-report/
+          if-no-files-found: warn

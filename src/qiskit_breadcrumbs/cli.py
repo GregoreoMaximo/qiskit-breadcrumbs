@@ -23,7 +23,7 @@ with Path(__file__).with_name("input.qpy").open("rb") as f:
     reference, = qpy.load(f)
 candidate = transpile(reference, **{settings!r})
 if candidate.layout is not None or candidate.num_qubits != reference.num_qubits:
-    raise SystemExit("Unsupported output mapping or circuit width")
+    raise ValueError("Unsupported output mapping or circuit width.")
 labels = {labels!r}
 bases = {bases!r}
 i = {index!r}
@@ -78,6 +78,9 @@ def _check_output(reference, output):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "replay":
+        from .replay import main as replay_main
+        return replay_main(argv[1:])
     if argv and argv[0] == "isolated":
         from .isolated import main as isolated_main
         return isolated_main(argv[1:])
@@ -89,7 +92,9 @@ def main(argv=None):
         return investigate_main(argv[1:])
     parser = argparse.ArgumentParser(
         prog="qiskit-breadcrumbs", description=__doc__,
-        epilog="Use 'compare --help' to replay a bundle or 'investigate --help' to capture, compare, and reduce a circuit.",
+        epilog=("Commands: replay (recreate a failed test capture), investigate (compare two builds), "
+                 "compare (check a saved witness), isolated (trace a pass recipe). "
+                 "Add --help after any command for its options."),
     )
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--demo", action="store_true", help="use the historical #16594 circuit")

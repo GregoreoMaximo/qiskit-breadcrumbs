@@ -63,7 +63,7 @@ run = _factory((root / "pipeline.py").read_bytes(), {factory!r})
 reference = _prefix(original, {terminal_prefix!r})
 candidate = _prefix(run(original), {terminal_prefix!r}, gate_limit={output_gate_limit}, limit_code="gate_budget")
 if candidate.num_qubits != reference.num_qubits:
-    raise SystemExit("Unsupported change in circuit width")
+    raise ValueError("Unsupported change in circuit width.")
 index = {witness["index"]!r}
 labels = {witness["input_by_qubit"]!r}
 bases = {witness["basis_by_qubit"]!r}

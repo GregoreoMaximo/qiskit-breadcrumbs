@@ -15,7 +15,7 @@ from time import perf_counter
 from qiskit import qpy
 from qiskit.exceptions import QiskitError
 
-from ._bundle import write_bundle
+from ._bundle import render_replay, write_bundle
 from ._guidance import blocked, print_next_step, replay_guidance
 from ._trace import verify_supported
 from ._witness import TOL
@@ -24,8 +24,8 @@ from .comparison import _WORKER_FILES, _invoke, _outcome, _read_bounded, _run
 
 
 CONCLUSIONS = {
-    "restored": "The baseline reproduces the mismatch. The upgrade restores the tested result.",
-    "new_mismatch": "The baseline matches the reference. The upgrade changes the tested result.",
+    "restored": "The baseline reproduces the mismatch. The candidate restores the tested result.",
+    "new_mismatch": "The baseline matches the reference. The candidate changes the tested result.",
     "persists": "Both builds disagree with the recorded reference.",
     "baseline_not_reproduced": "The baseline mismatch did not reproduce.",
     "equivalent": "Both builds matched the input operator up to global phase under the tested settings.",
@@ -104,18 +104,13 @@ def _save_replay(out, circuit, settings, witness, baseline, candidate, failing_k
     }, replay=replay)
 
 
-_OPERATOR_REPLAY = """from hashlib import sha256
-from pathlib import Path
-import json
-import sys
+_OPERATOR_REPLAY = """import json
 
-root = Path(__file__).resolve().parent
-sys.path.insert(0, str(root))
+sys.path.insert(0, str(bundle))
 from _replay_worker import run
-request = json.loads((root / "request.json").read_text())
-if sha256((root / "input.qpy").read_bytes()).hexdigest() != request["input_sha256"]:
-    raise SystemExit("The replay circuit differs from its recorded SHA-256")
-result = run(root)
+
+request = json.loads((bundle / "request.json").read_text())
+result = run(bundle)
 error, tolerance = result["operator_error"], request["operator_atol"]
 print(f"Qiskit {result['qiskit_version']}: operator error={error:.12g}, tolerance={tolerance:.12g}")
 raise SystemExit(int(error > tolerance))
@@ -149,7 +144,11 @@ def _operator_investigation(out, settings, payload, pipeline, tolerance, baselin
             (folder / "pipeline.py").write_bytes(pipeline)
         for name in _WORKER_FILES:
             copyfile(Path(__file__).with_name(name), folder / name)
-        (folder / "repro.py").write_text(_OPERATOR_REPLAY)
+        hashes = {"input.qpy": fingerprint,
+                  "request.json": sha256((folder / "request.json").read_bytes()).hexdigest()}
+        if pipeline is not None:
+            hashes["pipeline.py"] = request["pipeline_sha256"]
+        (folder / "repro.py").write_text(render_replay(_OPERATOR_REPLAY, hashes), encoding="utf-8")
         (folder / "report.html").write_text(
             "<!doctype html><meta charset=utf-8><title>Operator replay</title>"
             "<h1>Operator replay</h1><p>Run <code>python repro.py</code> with either prepared Qiskit build.</p>"
@@ -181,21 +180,23 @@ def _write_handoff(out, report):
     if witness is not None:
         evidence.append(f"Recorded outcome `{witness['outcome_high_to_low']}` has an input-circuit probability of "
                         f"{witness['reference_probability']:.9f}.")
-    for label, key in [("Baseline", "baseline"), ("Upgrade", "candidate")]:
+    status_labels = {"match": "Agrees with reference", "no_witness": "Agrees under this check",
+                     "mismatch": "Differs from reference", "unavailable": "Inconclusive"}
+    for label, key in [("Baseline", "baseline"), ("Candidate", "candidate")]:
         row = report[key]
         measurement = f", observed {row['observed_probability']:.9f}" if "observed_probability" in row else ""
         if "operator_error" in row:
             measurement = f", operator error {row['operator_error']:.6g}"
         note = f" ({row['error']})" if row.get("error") else ""
-        evidence.append(f"{label}: Qiskit {row.get('qiskit_version', 'unknown')}, {row['status']}{measurement}{note}.")
+        evidence.append(f"{label}: Qiskit {row.get('qiskit_version', 'unknown')}, {status_labels[row['status']]}{measurement}{note}.")
     divergence = report["first_observed_divergence"]
     if divergence:
         evidence.append(f"First observed divergence: {divergence['pass']} at callback {divergence['index'] + 1}.")
     evidence.append(f"Capture fingerprint (SHA-256): `{report['input_sha256']}`.")
     detail = (
         f"From the bundle directory, run `python {replay_dir}/repro.py` with each prepared Qiskit environment. "
-        "Exit 1 means the recorded check found a difference, and exit 0 means it matched within the stated tolerance."
-        if replay_dir else guidance["next_step"]
+        "Exit 1 means a difference. Exit 0 means agreement within tolerance. Exit 2 means the replay could not complete."
+        if replay_dir else "The captured circuit and JSON evidence are available for the next run."
     )
     settings = json.dumps(report["compile_settings"], indent=2)
     draft = (f"# Qiskit upgrade investigation\n\n{conclusion}\n\n"
@@ -207,14 +208,18 @@ def _write_handoff(out, report):
     if replay_dir:
         links += f' · <a href="{replay_dir}/report.html">Replay bundle</a>'
     cards = []
-    for label, key in [("Baseline", "baseline"), ("Upgrade", "candidate")]:
+    for label, key in [("Baseline", "baseline"), ("Candidate", "candidate")]:
         row = report[key]
         observed = row.get("observed_probability")
-        number = f"{observed:.2%}" if observed is not None else "Unavailable"
+        status = escape(status_labels[row["status"]])
+        metric = status
+        if observed is not None:
+            metric = f"{observed:.2%} outcome probability"
         if "operator_error" in row:
-            number = f"{row['operator_error']:.6g}"
+            metric = f"{row['operator_error']:.6g} operator error"
+        explanation = f"<p>{status}</p>" if metric != status else ""
         cards.append(f'<section class="card"><h2>{label}</h2><p>Qiskit {escape(row.get("qiskit_version", "unknown"))}</p>'
-                     f'<strong>{number}</strong><p>{escape(row["status"].replace("_", " "))}</p></section>')
+                     f'<strong>{metric}</strong>{explanation}</section>')
     measurement = (f'<p>Outcome <code>{escape(witness["outcome_high_to_low"])}</code> · '
                    f'Reference <strong>{witness["reference_probability"]:.2%}</strong></p>'
                    if witness else "")

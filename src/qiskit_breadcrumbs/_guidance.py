@@ -62,7 +62,7 @@ def replay_guidance(outcome, *, first=None, replay=None, scope, operator_differs
         if first:
             step += f" Inspect the input and output of {first['pass']}."
         if outcome == "restored":
-            step += " Add the saved measurement to the upgrade regression tests."
+            step += " Add the saved check to the upgrade regression tests."
         return {"verdict": "difference_found", "reason": scope, "next_step": step}
     if operator_differs:
         step = ("The initialized-state check agreed, but the full operation differs at the recorded tolerance. "
