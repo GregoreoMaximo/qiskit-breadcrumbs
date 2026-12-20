@@ -184,6 +184,13 @@ points to the replay and first observed pass when available. An agreement
 covers the scope recorded in that report. An inconclusive run includes
 the reason it stopped.
 
+For an automatically discovered measurement witness, the report compares the same
+input in the computational basis and in the witness basis. It shows when the
+all-Z probabilities agree and, for a multi-qubit result, when the witness is only
+visible in the joint outcomes for that measurement. These comparisons apply to
+the recorded input and bases. Explicit observable checks still test the selected
+probability. Whole-operation comparisons retain their separate scope.
+
 Use the isolated CLI with a trusted local QPY circuit and Python recipe.
 
 ```sh
@@ -223,6 +230,15 @@ absolute difference between corresponding matrix entries. The report
 records the tolerance and error on each build. In this mode, both
 cases are compared as full operations. The replay keeps the captured
 circuit and requires only Qiskit and its dependencies.
+
+After a whole-operation mismatch, investigation searches the compiled
+output for a product-state preparation and a measurement in X, Y or Z
+that separates it from the input. The HTML report and issue draft record
+the preparation, basis, outcome and both probabilities. The saved replay
+prints that same measurement alongside the operator error. The search
+uses a probability tolerance of 1e-6. If no probe clears that threshold,
+the operator verdict still applies. CI verification itself runs no
+measurement search.
 
 ```sh
 qiskit-breadcrumbs investigate --input circuit.qpy --basis rz,sx,x,cx \

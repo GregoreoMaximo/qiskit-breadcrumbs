@@ -66,6 +66,10 @@ class InvestigationTests(unittest.TestCase):
                                          basis_gates=["cx", "rz", "sx", "x"], optimization_level=0,
                                          seed_transpiler=17, out=out, budget=24)
                     self.assertEqual(result["outcome"], "restored")
+                    self.assertEqual(result["witness_discovery"]["role"], "baseline")
+                    self.assertEqual(result["witness_discovery"]["qiskit_version"], "2.5.2")
+                    self.assertIn("all-Z measurement", (out / "report.html").read_text())
+                    self.assertIn("all-Z measurement", (out / "issue-draft.md").read_text())
                     self.assertEqual(result["first_observed_divergence"]["pass"], "UnitarySynthesis")
                     self.assertEqual(result["reduction"]["retained_operations"], 1, result["reduction"])
                     bundle = out / result["replay_directory"]

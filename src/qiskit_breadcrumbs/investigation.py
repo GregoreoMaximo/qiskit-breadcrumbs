@@ -15,7 +15,7 @@ from time import perf_counter
 from qiskit import qpy
 from qiskit.exceptions import QiskitError
 
-from ._bundle import render_replay, write_bundle
+from ._bundle import describe_measurement_view, render_replay, write_bundle
 from ._guidance import blocked, print_next_step, replay_guidance
 from ._trace import verify_supported
 from ._witness import TOL
@@ -117,6 +117,15 @@ request = json.loads((bundle / "request.json").read_text())
 result = run(bundle)
 error, tolerance = result["operator_error"], request["operator_atol"]
 print(f"Qiskit {result['qiskit_version']}: operator error={error:.12g}, tolerance={tolerance:.12g}")
+probe = result.get("measurement_probe")
+if probe is not None:
+    labels = ", ".join(probe["input_by_qubit"])
+    bases = ", ".join(probe["basis_by_qubit"])
+    print(f"Prepare [{labels}], measure [{bases}] in qubit order, read {probe['outcome_high_to_low']}.")
+    print(f"Outcome probability: reference={probe['reference_probability']:.9g}, "
+          f"compiled={probe['candidate_probability']:.9g}")
+    z_delta = probe["measurement_view"]["max_computational_basis_probability_delta"]
+    print(f"Same-input Z-basis max probability delta={z_delta:.9g}")
 raise SystemExit(int(error > tolerance))
 """
 
@@ -145,8 +154,9 @@ def _operator_investigation(out, settings, payload, pipeline, tolerance, baselin
     request = {"compile_settings": settings, "operator_atol": tolerance, "input_sha256": fingerprint}
     if pipeline is not None:
         request["pipeline_sha256"] = sha256(pipeline).hexdigest()
-    baseline = _invoke(baseline_python, request, payload, timeout, pipeline=pipeline)
-    candidate = _invoke(candidate_python, request, payload, timeout, pipeline=pipeline)
+    search_request = {**request, "find_measurement_probe": True}
+    baseline = _invoke(baseline_python, search_request, payload, timeout, pipeline=pipeline)
+    candidate = _invoke(candidate_python, search_request, payload, timeout, pipeline=pipeline)
     outcome = _outcome(baseline, candidate)
     if baseline["status"] == "match":
         if candidate["status"] == "match":
@@ -156,12 +166,21 @@ def _operator_investigation(out, settings, payload, pipeline, tolerance, baselin
     confirmation = _confirm(verification, candidate)
     if confirmation == "unreproduced":
         outcome = confirmation
-    mismatch = candidate if confirmation == "confirmed" or outcome == "new_mismatch" else baseline
+    failing_key = ("candidate" if confirmation == "confirmed" or baseline["status"] != "mismatch"
+                   else "baseline")
+    mismatch = {"baseline": baseline, "candidate": candidate}[failing_key]
     first = (mismatch.get("first_observed_divergence") if mismatch["status"] == "mismatch"
              and confirmation not in ("unreproduced", "inconclusive") else None)
     replay_dir = None
+    measurement_view = None
     if confirmation == "confirmed" or (confirmation is None and
             any(row["status"] == "mismatch" for row in (baseline, candidate))):
+        witness = mismatch.get("measurement_probe")
+        search = mismatch.get("measurement_search")
+        if search is not None:
+            measurement_view = {"build": failing_key, **search, "witness": witness}
+        if witness is not None:
+            request["measurement_probe"] = witness
         replay_dir = "operator-replay"
         folder = out / replay_dir
         folder.mkdir()
@@ -184,6 +203,7 @@ def _operator_investigation(out, settings, payload, pipeline, tolerance, baselin
     scope = (f"Whole operation up to global phase. Maximum absolute matrix-entry error "
              f"with absolute tolerance {tolerance:g} and no relative tolerance.")
     return {"outcome": outcome, "baseline": baseline, "candidate": candidate, "witness": None,
+            "measurement_view": measurement_view,
             **({"verification_replay": confirmation} if confirmation else {}),
             "first_observed_divergence": first, "replay_directory": replay_dir,
             "operator_check": {"absolute_tolerance": tolerance, "relative_tolerance": 0,
@@ -191,6 +211,30 @@ def _operator_investigation(out, settings, payload, pipeline, tolerance, baselin
             "guidance": replay_guidance(outcome, first=first,
                                          replay=f"python {replay_dir}/repro.py" if replay_dir else None,
                                          scope=scope, errors=(baseline, candidate))}
+
+
+def _measurement_text(view):
+    if view is None:
+        return []
+    build = view["build"]
+    tolerance = view["absolute_tolerance"]
+    witness = view["witness"]
+    if witness is None:
+        return [
+            f"None of the {view['probes']} product measurement probes separated the reference and the "
+            f"{build} output above {tolerance:g}. The whole-operation mismatch still applies."
+        ]
+    labels = ", ".join(witness["input_by_qubit"])
+    bases = ", ".join(witness["basis_by_qubit"])
+    return [
+        f"Prepare [{labels}] and measure in [{bases}], both listed from qubit 0 upward. "
+        f"Read outcome {witness['outcome_high_to_low']} with the highest qubit on the left.",
+        f"That outcome has probability {witness['reference_probability']:.9%} in the input circuit "
+        f"and {witness['candidate_probability']:.9%} in the {build} output.",
+        describe_measurement_view(witness["measurement_view"]),
+        f"This measurement illustrates one difference above {tolerance:g}. "
+        "The whole-operation check determines the replay verdict."
+    ]
 
 
 def _write_handoff(out, report):
@@ -202,12 +246,21 @@ def _write_handoff(out, report):
                 f'{reduction["attempts"]} deletion trials, {reduction["accepted"]} kept.')
     replay_dir = report["replay_directory"]
     evidence = []
+    discovery = report.get("witness_discovery")
+    view_note = ""
+    if discovery:
+        view_note = (f"When finding this witness on the {discovery['role']} "
+                     f"(Qiskit {discovery['qiskit_version']}), Breadcrumbs compared the compiled output with the input. "
+                     + describe_measurement_view(discovery["measurement_view"]))
+        evidence.append(view_note)
     operator_check = report.get("operator_check")
     if operator_check:
         evidence.append(f"Whole-operation absolute tolerance is {operator_check['absolute_tolerance']:g}.")
     if witness is not None:
         evidence.append(f"Recorded outcome `{witness['outcome_high_to_low']}` has an input-circuit probability of "
-                        f"{witness['reference_probability']:.9f}.")
+                        f"{witness['reference_probability']:.9f}. "
+                        f"Input by qubit: `{', '.join(witness['input_by_qubit'])}`. "
+                        f"Basis by qubit: `{', '.join(witness['basis_by_qubit'])}`.")
     status_labels = {"match": "Agrees with reference", "no_witness": "Agrees under this check",
                      "mismatch": "Differs from reference", "unavailable": "Inconclusive"}
     for label, key in [("Baseline", "baseline"), ("Candidate", "candidate")]:
@@ -229,9 +282,15 @@ def _write_handoff(out, report):
         "Exit 1 means a difference. Exit 0 means agreement within tolerance. Exit 2 means the replay could not complete."
         if replay_dir else "The captured circuit and JSON evidence are available for the next run."
     )
+    measurement_text = _measurement_text(report.get("measurement_view"))
+    measurement_md = "\n\n## Measurement probe\n\n" + "\n\n".join(measurement_text) if measurement_text else ""
+    measurement_html = ("<h2>Measurement probe</h2>" +
+                        "".join(f"<p>{escape(line)}</p>" for line in measurement_text)
+                        if measurement_text else "")
     settings = json.dumps(report["compile_settings"], indent=2)
     draft = (f"# Qiskit upgrade investigation\n\n{conclusion}\n\n"
              + "\n".join(f"- {line}" for line in evidence)
+             + measurement_md
              + f"\n\n## Next step\n\n{guidance['next_step']}\n\n## Reduction\n\n{headline} {reduction['note']}\n\n"
                f"## Replay\n\n{detail}\n\nCompiler settings:\n\n```json\n{settings}\n```\n")
     (out / "issue-draft.md").write_text(draft, encoding="utf-8")
@@ -253,7 +312,11 @@ def _write_handoff(out, report):
                      f'<strong>{metric}</strong>{explanation}</section>')
     measurement = (f'<p>Outcome <code>{escape(witness["outcome_high_to_low"])}</code> · '
                    f'Reference <strong>{witness["reference_probability"]:.2%}</strong></p>'
+                   f'<p>Input by qubit <code>{escape(", ".join(witness["input_by_qubit"]))}</code> · '
+                   f'Basis by qubit <code>{escape(", ".join(witness["basis_by_qubit"]))}</code></p>'
                    if witness else "")
+    if view_note:
+        measurement += f"<p>{escape(view_note)}</p>"
     confirmation_note = (f'<p>Captured verification mismatch replay: {escape(confirmation)}.</p>'
                          if confirmation else "")
     first = (f'<p>First observed divergence: <code>{escape(divergence["pass"])}</code>, '
@@ -269,7 +332,7 @@ h1{{line-height:1.18}} a{{color:#514078}} .cards{{display:grid;gap:1rem;
 grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}}
 .card{{padding:1rem;background:#fff;border:1px solid #ded7ec;border-radius:.65rem}}.card h2{{margin:0}}
 </style></head><body><main><header><p>Qiskit Breadcrumbs · Upgrade investigation</p>
-<h1>{escape(conclusion)}</h1></header>{confirmation_note}{measurement}<div class="cards">{''.join(cards)}</div>
+<h1>{escape(conclusion)}</h1></header>{confirmation_note}{measurement}<div class="cards">{''.join(cards)}</div>{measurement_html}
 {first}<h2>Next step</h2><p>{escape(guidance["reason"])}</p><p>{escape(guidance["next_step"])}</p>
 <h2>Circuit reduction</h2><p><strong>{escape(headline)}</strong></p><p>{escape(reduction["note"])}</p>
 <h2>Run or share the evidence</h2><p>{escape(detail).replace('`', '')}</p><p>{links}</p>
@@ -320,12 +383,21 @@ def investigate(circuit, *, baseline_python, candidate_python, basis_gates, opti
     measurement_atol = verification["absolute_tolerance"] if verification else None
     tolerance = measurement_atol if measurement_atol is not None else TOL
     witness = verification["witness"] if verification else None
+    witness_discovery = None
     if witness is None:
         baseline = _discover(baseline_python, settings, payload, timeout)
         witness = baseline.get("final_witness")
         if witness is None:
             candidate = _discover(candidate_python, settings, payload, timeout)
             witness = candidate.get("final_witness")
+        if witness and witness.get("measurement_view"):
+            role = "baseline" if baseline.get("final_witness") else "candidate"
+            source = baseline if role == "baseline" else candidate
+            # The saved comparison below replays one outcome on both builds.
+            # Keep discovery measurements with the build that produced them.
+            witness = dict(witness)
+            witness_discovery = {"role": role, "qiskit_version": source["qiskit_version"],
+                                 "measurement_view": witness.pop("measurement_view")}
     if witness is not None:
         baseline = _compare(baseline_python, settings, witness, payload, timeout, trace=True, measurement_atol=measurement_atol)
         candidate = _compare(candidate_python, settings, witness, payload, timeout, trace=True, measurement_atol=measurement_atol)
@@ -374,6 +446,7 @@ def investigate(circuit, *, baseline_python, candidate_python, basis_gates, opti
     report = {"schema_version": 1, "breadcrumbs_version": version("qiskit-breadcrumbs-pilot"),
               "outcome": outcome, "compile_settings": settings, "input_sha256": sha256(payload).hexdigest(),
               "witness": witness, "baseline": baseline, "candidate": candidate, "replay_directory": replay_dir,
+              **({"witness_discovery": witness_discovery} if witness_discovery else {}),
               "first_observed_divergence": (failure.get("first_observed_divergence")
                                             if confirmation not in ("unreproduced", "inconclusive") else None),
               **({"verification_replay": confirmation, "measurement_atol": tolerance} if confirmation else {}),

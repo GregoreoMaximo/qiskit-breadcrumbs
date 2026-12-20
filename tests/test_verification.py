@@ -161,6 +161,11 @@ print(result.verification["status"])
                 if check == "observable":
                     self.assertEqual(report["witness"]["outcome_high_to_low"], "11")
                     self.assertEqual(report["measurement_atol"], 1e-9)
+                else:
+                    view = report["measurement_view"]
+                    self.assertEqual(view["build"], "candidate")
+                    self.assertGreater(abs(view["witness"]["reference_probability"]
+                                           - view["witness"]["candidate_probability"]), 1e-6)
                 standalone = subprocess.run([sys.executable, "-I", str(out / report["replay_directory"] / "repro.py")],
                                             capture_output=True, text=True, timeout=15)
                 self.assertEqual(standalone.returncode, 1, standalone.stderr)

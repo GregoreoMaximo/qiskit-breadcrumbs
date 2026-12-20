@@ -102,8 +102,29 @@ def check_operator(directory, request, reference, version):
     project(final)
     if final.num_qubits != reference.num_qubits:
         raise ValueError("The compiler changed the circuit width")
-    return {"qiskit_version": version, "operator_error": operator_error(reference, final),
-            "first_observed_divergence": boundary[0] if boundary else None, "checkpoints": checkpoints}
+    error = operator_error(reference, final)
+    result = {"qiskit_version": version, "operator_error": error,
+              "first_observed_divergence": boundary[0] if boundary else None, "checkpoints": checkpoints}
+    if "measurement_probe" in request:
+        result["measurement_probe"] = measure_probe(reference, final, request["measurement_probe"])
+    elif error > tolerance and request.get("find_measurement_probe"):
+        from _witness import TOL, find_witness
+
+        witness, probes = find_witness(reference, final)
+        result["measurement_search"] = {"absolute_tolerance": TOL, "probes": probes}
+        if witness is not None:
+            result["measurement_probe"] = witness
+    return result
+
+
+def measure_probe(reference, compiled, witness):
+    from _witness import distribution, measurement_view, state
+
+    labels, bases, index = (witness[key] for key in ("input_by_qubit", "basis_by_qubit", "index"))
+    expected, actual = state(reference, labels), state(compiled, labels)
+    pa, pb = distribution(expected, bases), distribution(actual, bases)
+    return {**witness, "reference_probability": float(pa[index]), "candidate_probability": float(pb[index]),
+            "measurement_view": measurement_view(expected, actual, bases, pa, pb)}
 
 
 if __name__ == "__main__":

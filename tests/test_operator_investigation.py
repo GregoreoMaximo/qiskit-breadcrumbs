@@ -34,6 +34,22 @@ class OperatorInvestigationTests(unittest.TestCase):
                                  out=Path(temp) / "report")
         self.assertEqual(report["outcome"], "equivalent")
         self.assertLessEqual(report["candidate"]["operator_error"], 1e-9)
+        self.assertIsNone(report["measurement_view"])
+        self.assertNotIn("measurement_search", report["candidate"])
+
+    def test_operator_difference_can_be_below_the_measurement_threshold(self):
+        source = QuantumCircuit(2)
+        source.cp(1e-8, 0, 1)
+        with TemporaryDirectory() as temp:
+            out = Path(temp) / "report"
+            report = investigate(source, baseline_python=sys.executable,
+                                 candidate_python=sys.executable, basis_gates=None,
+                                 optimization_level=0, seed_transpiler=17, operator_atol=1e-10,
+                                 pipeline_file=ROOT / "examples/phase_16864.py", out=out)
+            self.assertEqual(report["outcome"], "persists")
+            self.assertGreater(report["baseline"]["operator_error"], 1e-10)
+            self.assertIsNone(report["measurement_view"]["witness"])
+            self.assertIn("whole-operation mismatch still applies", (out / "report.html").read_text())
 
     def test_16864_cli_and_saved_replay_without_breadcrumbs(self):
         source = QuantumCircuit(2)
@@ -54,12 +70,22 @@ class OperatorInvestigationTests(unittest.TestCase):
             self.assertEqual(report["first_observed_divergence"]["pass"], "TwoQubitPeepholeOptimization")
             self.assertGreater(report["baseline"]["operator_error"], 1e-9)
             self.assertEqual(report["operator_check"]["absolute_tolerance"], 1e-9)
+            view = report["measurement_view"]
+            self.assertEqual(view["build"], "baseline")
+            self.assertEqual(view["absolute_tolerance"], 1e-6)
+            witness = view["witness"]
+            self.assertGreater(abs(witness["reference_probability"] - witness["candidate_probability"]), 1e-6)
+            self.assertIn("Y", witness["basis_by_qubit"])
+            self.assertAlmostEqual(witness["measurement_view"]["max_computational_basis_probability_delta"], 0)
+            self.assertIn("all-Z view agreed", (out / "report.html").read_text())
+            self.assertIn("whole-operation check determines", (out / "issue-draft.md").read_text())
             replay_path = out / report["replay_directory"] / "repro.py"
             for executable in {sys.executable, candidate}:
                 replay = subprocess.run([executable, "-I", str(replay_path)], cwd=path,
                                         capture_output=True, text=True, timeout=15)
                 self.assertEqual(replay.returncode, 1, replay.stderr)
                 self.assertIn("tolerance=1e-09", replay.stdout)
+                self.assertIn("Outcome probability: reference=", replay.stdout)
             broken = subprocess.run([sys.executable, "-I", "-S", str(replay_path)], cwd=path,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(broken.returncode, 2, broken.stderr)

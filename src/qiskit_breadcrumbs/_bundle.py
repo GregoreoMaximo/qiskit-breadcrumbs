@@ -33,6 +33,21 @@ try:
     return guard + indent(source.rstrip() + "\n", "    ") + footer
 
 
+def describe_measurement_view(view):
+    """Explain the evidence for a discovered witness using its original thresholds."""
+    tolerance = view["absolute_tolerance"]
+    z_delta = view["max_computational_basis_probability_delta"]
+    text = (f"For the same input, the largest probability change in the all-Z measurement "
+            f"was {z_delta:.6g} (absolute tolerance {tolerance:g}).")
+    if z_delta <= tolerance:
+        text += " The all-Z view agreed within tolerance. The reported witness separates the outputs."
+    marginal_delta = view.get("max_proper_marginal_probability_delta")
+    if marginal_delta is not None and marginal_delta <= tolerance:
+        text += (" For the witness measurement, every proper subset of its outcome bits agreed "
+                 "within tolerance on each probability. The difference appears in the joint result.")
+    return text
+
+
 def render_html(summary, has_replay, has_pipeline):
     e = escape
     status = {"mismatch": "Behavior changed", "equivalent": "Equivalent under this check",
@@ -54,6 +69,8 @@ def render_html(summary, has_replay, has_pipeline):
             f"Input by qubit: <code>{e(', '.join(witness['input_by_qubit']))}</code>. "
             f"Measurement basis by qubit: <code>{e(', '.join(witness['basis_by_qubit']))}</code>.</p>"
         )
+        if witness.get("measurement_view"):
+            evidence += f"<p>{e(describe_measurement_view(witness['measurement_view']))}</p>"
     else:
         evidence = "<p>No final measurement witness was recorded for this result.</p>"
     rows = "".join(
