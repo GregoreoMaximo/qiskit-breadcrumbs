@@ -16,6 +16,8 @@ The host package currently requires Qiskit 2.5.x. Qiskit 2.6.2 is tested as
 a separate replay worker. The CLI runs locally and needs no quantum processor
 or cloud account.
 
+Trying Breadcrumbs before 1.0? Follow the [#17057 tester walkthrough](docs/Breadcrumbs_Project_and_Next_Steps.md#try-the-release) and report where you got stuck or what you would run next.
+
 ## Quick install and demo
 
 From the repository, run:
@@ -183,6 +185,17 @@ the JSON and HTML reports. The CLI also prints the next step. A difference
 points to the replay and first observed pass when available. An agreement
 covers the scope recorded in that report. An inconclusive run includes
 the reason it stopped.
+
+The **Resume work** section of an investigation or capture replay names
+the passing Qiskit environment when one build reproduces the discrepancy
+and the other agrees on the original input. It provides a release pin
+when the version distinguishes the two builds, the exact check and its
+tolerance, and a command to run on the original circuit in the selected
+environment. The check covers the saved compiler settings. For a capture
+replay, see `replay-environments.json` for the recorded dependencies.
+The report also says when the replay could not establish a passing
+alternative. Hardware execution, calibration, and noise are outside
+this check.
 
 For an automatically discovered measurement witness, the report compares the same
 input in the computational basis and in the witness basis. It shows when the

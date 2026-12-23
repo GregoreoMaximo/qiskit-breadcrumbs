@@ -20,7 +20,7 @@ from ._guidance import blocked, print_next_step, replay_guidance
 from ._trace import verify_supported
 from ._witness import TOL
 from .cli import REPRO
-from .capture import _payload
+from .capture import RELEASE, _payload
 from .comparison import _WORKER_FILES, _invoke, _outcome, _read_bounded, _run
 
 
@@ -97,7 +97,8 @@ def _reduce(circuit, probe, budget):
 def _save_replay(out, circuit, settings, witness, baseline, candidate, failing_key, atol=TOL):
     failed = {"baseline": baseline, "candidate": candidate}[failing_key]
     replay = REPRO.format(settings=settings, labels=witness["input_by_qubit"],
-                         bases=witness["basis_by_qubit"], index=witness["index"], atol=atol)
+                         bases=witness["basis_by_qubit"], index=witness["index"], atol=atol,
+                         stored_reference=witness["reference_probability"])
     recorded_witness = {**witness, "candidate_probability": failed["observed_probability"]}
     write_bundle(out, circuit, {
         "qiskit_version": failed["qiskit_version"], "status": "mismatch", "workflow": "preset",
@@ -251,6 +252,57 @@ def _measurement_text(view, divergence):
     return lines
 
 
+def _resume_handoff(report):
+    outcome = report["outcome"]
+    roles = {"new_mismatch": ("baseline", "candidate"), "restored": ("candidate", "baseline")}
+    if outcome not in roles or not report["replay_directory"]:
+        next_step = report["guidance"]["next_step"]
+        if outcome == "persists":
+            next_step = "Replay the original capture with another known-good Qiskit environment."
+        return {"status": "no_verified_build", "next_step": next_step}
+
+    passing, failing = roles[outcome]
+    passing_version = report[passing]["qiskit_version"]
+    failing_version = report[failing]["qiskit_version"]
+    pin = (f"qiskit=={passing_version}"
+           if passing_version != failing_version and RELEASE.fullmatch(passing_version) else None)
+    operator = report.get("operator_check")
+    if operator:
+        check = "whole_operation"
+        tolerance = operator["absolute_tolerance"]
+        scope = "Whole operation up to global phase"
+    else:
+        check = "observable"
+        tolerance = report["measurement_atol"]
+        witness = report["witness"]
+        scope = (f"Probability of outcome {witness['outcome_high_to_low']} "
+                 f"for input [{', '.join(witness['input_by_qubit'])}] "
+                 f"in basis [{', '.join(witness['basis_by_qubit'])}]")
+    original = "operator-replay" if operator else "original-replay"
+    return {
+        "status": "verified_build", "passing_build": passing, "qiskit_version": passing_version,
+        "pin": pin, "check": check, "absolute_tolerance": tolerance, "scope": scope,
+        "recheck_command": f"python {original}/repro.py",
+        "environment": ("Use the tested Python environment. If you recreate it, match its dependencies."
+                        if pin else "Use the exact Python environment that passed. A Qiskit version pin alone cannot identify it."),
+        "limits": ("This check covers the original captured circuit and saved compiler settings. "
+                   "Hardware execution, backend calibration and noise are outside its scope."),
+    }
+
+
+def _resume_text(resume):
+    if resume["status"] == "no_verified_build":
+        return ["This replay did not establish a build to resume with.", resume["next_step"]]
+    version = resume["qiskit_version"]
+    pin = f" Package pin `{resume['pin']}`." if resume["pin"] else ""
+    return [
+        f"Qiskit {version} ({resume['passing_build']}) passed on the original input.{pin}",
+        f"{resume['scope']}. Absolute tolerance {resume['absolute_tolerance']:g}. {resume['limits']}",
+        f"{resume['environment']} From the report directory run `{resume['recheck_command']}`. "
+        "Exit 0 confirms agreement within the recorded check. Review the scope before rerunning your workload.",
+    ]
+
+
 def _write_handoff(out, report):
     guidance = report["guidance"]
     witness = report["witness"]
@@ -301,8 +353,14 @@ def _write_handoff(out, report):
     measurement_html = ("<h2>Measurement probe</h2>" +
                         "".join(f"<p>{escape(line)}</p>" for line in measurement_text)
                         if measurement_text else "")
+    resume_text = _resume_text(report["resume"])
+    resume_md = "\n\n## Resume work\n\n" + "\n\n".join(resume_text)
+    resume_html = "<h2>Resume work</h2>" + "".join(
+        f"<p>{escape(line).replace('`', '')}</p>" for line in resume_text
+    )
     settings = json.dumps(report["compile_settings"], indent=2)
     draft = (f"# Qiskit upgrade investigation\n\n{conclusion}\n\n"
+             + resume_md.lstrip("\n") + "\n\n## Evidence\n\n"
              + "\n".join(f"- {line}" for line in evidence)
              + measurement_md
              + f"\n\n## Next step\n\n{guidance['next_step']}\n\n## Reduction\n\n{headline} {reduction['note']}\n\n"
@@ -311,6 +369,8 @@ def _write_handoff(out, report):
     links = '<a href="captured.qpy">Captured input</a> · <a href="investigation.json">JSON evidence</a> · <a href="issue-draft.md">Issue draft</a>'
     if replay_dir:
         links += f' · <a href="{replay_dir}/report.html">Replay bundle</a>'
+        if replay_dir == "reduced-replay":
+            links += ' · <a href="original-replay/report.html">Original replay</a>'
     cards = []
     for label, key in [("Baseline", "baseline"), ("Candidate", "candidate")]:
         row = report[key]
@@ -346,7 +406,7 @@ h1{{line-height:1.18}} a{{color:#514078}} .cards{{display:grid;gap:1rem;
 grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))}}
 .card{{padding:1rem;background:#fff;border:1px solid #ded7ec;border-radius:.65rem}}.card h2{{margin:0}}
 </style></head><body><main><header><p>Qiskit Breadcrumbs · Upgrade investigation</p>
-<h1>{escape(conclusion)}</h1></header>{confirmation_note}{measurement}<div class="cards">{''.join(cards)}</div>{measurement_html}
+<h1>{escape(conclusion)}</h1></header>{resume_html}{confirmation_note}{measurement}<div class="cards">{''.join(cards)}</div>{measurement_html}
 {first}<h2>Next step</h2><p>{escape(guidance["reason"])}</p><p>{escape(guidance["next_step"])}</p>
 <h2>Circuit reduction</h2><p><strong>{escape(headline)}</strong></p><p>{escape(reduction["note"])}</p>
 <h2>Run or share the evidence</h2><p>{escape(detail).replace('`', '')}</p><p>{links}</p>
@@ -460,10 +520,11 @@ def investigate(circuit, *, baseline_python, candidate_python, basis_gates, opti
     report = {"schema_version": 1, "breadcrumbs_version": version("qiskit-breadcrumbs-pilot"),
               "outcome": outcome, "compile_settings": settings, "input_sha256": sha256(payload).hexdigest(),
               "witness": witness, "baseline": baseline, "candidate": candidate, "replay_directory": replay_dir,
+              "measurement_atol": tolerance,
               **({"witness_discovery": witness_discovery} if witness_discovery else {}),
               "first_observed_divergence": (failure.get("first_observed_divergence")
                                             if confirmation not in ("unreproduced", "inconclusive") else None),
-              **({"verification_replay": confirmation, "measurement_atol": tolerance} if confirmation else {}),
+              **({"verification_replay": confirmation} if confirmation else {}),
               "reduction": {"original_operations": circuit.size(), "retained_operations": retained.size(),
                             "budget": budget, "attempts": attempts, "accepted": accepted,
                             "unavailable_comparisons": errors, "note": note},
@@ -479,6 +540,7 @@ def investigate(circuit, *, baseline_python, candidate_python, basis_gates, opti
 
 
 def _save_handoff(out, report):
+    report["resume"] = _resume_handoff(report)
     (out / "investigation.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     _write_handoff(out, report)
     return report

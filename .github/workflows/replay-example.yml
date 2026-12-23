@@ -35,6 +35,11 @@ jobs:
           report = json.loads(Path("ci-report/investigation.json").read_text())
           assert report["outcome"] == "new_mismatch"
           assert report["first_observed_divergence"]["pass"] == "UnitarySynthesis"
+          resume = report["resume"]
+          assert resume["status"] == "verified_build"
+          assert resume["pin"] == "qiskit==2.6.2"
+          assert resume["check"] == "observable"
+          assert resume["recheck_command"] == "python original-replay/repro.py"
           PY
       - name: Save the captured circuit and replay report
         if: always()

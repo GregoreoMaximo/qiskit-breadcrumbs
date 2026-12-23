@@ -118,6 +118,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(report["outcome"], "unreproduced")
         self.assertEqual(report["verification_replay"], "unreproduced")
         self.assertIsNone(report["first_observed_divergence"])
+        self.assertEqual(report["resume"]["status"], "no_verified_build")
 
     @unittest.skipUnless(os.environ.get("BREADCRUMBS_FIXED_PYTHON"), "requires the Qiskit 2.6.2 worker")
     def test_17057_guard_and_replay_on_real_builds(self):
@@ -166,6 +167,21 @@ print(result.verification["status"])
                     self.assertEqual(view["build"], "candidate")
                     self.assertGreater(abs(view["witness"]["reference_probability"]
                                            - view["witness"]["candidate_probability"]), 1e-6)
+                resume = report["resume"]
+                self.assertEqual(resume["status"], "verified_build")
+                self.assertEqual(resume["pin"], "qiskit==2.6.2")
+                self.assertEqual(resume["passing_build"], "baseline")
+                self.assertEqual(resume["check"], check)
+                self.assertEqual(resume["absolute_tolerance"], 1e-9)
+                original_replay = ("original-replay" if check == "observable" else "operator-replay")
+                self.assertEqual(resume["recheck_command"], f"python {original_replay}/repro.py")
+                for filename in ("report.html", "issue-draft.md"):
+                    handoff = (out / filename).read_text()
+                    self.assertIn("qiskit==2.6.2", handoff)
+                    self.assertIn("backend calibration", handoff)
+                recheck = subprocess.run([fixed, "-I", str(out / original_replay / "repro.py")],
+                                         capture_output=True, text=True, timeout=15)
+                self.assertEqual(recheck.returncode, 0, recheck.stderr)
                 standalone = subprocess.run([sys.executable, "-I", str(out / report["replay_directory"] / "repro.py")],
                                             capture_output=True, text=True, timeout=15)
                 self.assertEqual(standalone.returncode, 1, standalone.stderr)

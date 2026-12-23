@@ -33,6 +33,7 @@ class OperatorInvestigationTests(unittest.TestCase):
                                  optimization_level=0, seed_transpiler=17, operator_atol=1e-9,
                                  out=Path(temp) / "report")
         self.assertEqual(report["outcome"], "equivalent")
+        self.assertEqual(report["resume"]["status"], "no_verified_build")
         self.assertLessEqual(report["candidate"]["operator_error"], 1e-9)
         self.assertIsNone(report["measurement_view"])
         self.assertNotIn("measurement_search", report["candidate"])
@@ -47,6 +48,7 @@ class OperatorInvestigationTests(unittest.TestCase):
                                  optimization_level=0, seed_transpiler=17, operator_atol=1e-10,
                                  pipeline_file=ROOT / "examples/phase_16864.py", out=out)
             self.assertEqual(report["outcome"], "persists")
+            self.assertEqual(report["resume"]["status"], "no_verified_build")
             self.assertGreater(report["baseline"]["operator_error"], 1e-10)
             self.assertIsNone(report["measurement_view"]["witness"])
             self.assertNotIn("checkpoint_probabilities", report["measurement_view"])

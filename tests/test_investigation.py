@@ -44,6 +44,8 @@ class InvestigationTests(unittest.TestCase):
                                  candidate_python=Path(temp) / "missing-python",
                                  basis_gates=["x"], optimization_level=0, seed_transpiler=17, out=out)
             self.assertEqual(result["outcome"], "unavailable")
+            self.assertEqual(result["resume"]["status"], "no_verified_build")
+            self.assertIn("Python executable", result["resume"]["next_step"])
             self.assertTrue((out / "captured.qpy").is_file())
             self.assertTrue((out / "issue-draft.md").is_file())
             self.assertIsNone(result["replay_directory"])
@@ -66,6 +68,10 @@ class InvestigationTests(unittest.TestCase):
                                          basis_gates=["cx", "rz", "sx", "x"], optimization_level=0,
                                          seed_transpiler=17, out=out, budget=24)
                     self.assertEqual(result["outcome"], "restored")
+                    self.assertEqual(result["resume"]["passing_build"], "candidate")
+                    self.assertEqual(result["resume"]["check"], "observable")
+                    self.assertEqual(result["resume"]["pin"], "qiskit==2.6.2")
+                    self.assertEqual(result["resume"]["recheck_command"], "python original-replay/repro.py")
                     self.assertEqual(result["witness_discovery"]["role"], "baseline")
                     self.assertEqual(result["witness_discovery"]["qiskit_version"], "2.5.2")
                     self.assertIn("all-Z measurement", (out / "report.html").read_text())
