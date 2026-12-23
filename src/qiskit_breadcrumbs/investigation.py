@@ -126,6 +126,12 @@ if probe is not None:
           f"compiled={probe['candidate_probability']:.9g}")
     z_delta = probe["measurement_view"]["max_computational_basis_probability_delta"]
     print(f"Same-input Z-basis max probability delta={z_delta:.9g}")
+    boundary = result.get("checkpoint_probabilities")
+    if boundary is not None:
+        row = result["first_observed_divergence"]
+        print(f"{row['pass']} (callback {row['index'] + 1}): "
+              f"before={boundary['before']:.9g}, after={boundary['after']:.9g}, "
+              f"final={probe['candidate_probability']:.9g}")
 raise SystemExit(int(error > tolerance))
 """
 
@@ -179,6 +185,8 @@ def _operator_investigation(out, settings, payload, pipeline, tolerance, baselin
         search = mismatch.get("measurement_search")
         if search is not None:
             measurement_view = {"build": failing_key, **search, "witness": witness}
+            if "checkpoint_probabilities" in mismatch:
+                measurement_view["checkpoint_probabilities"] = mismatch["checkpoint_probabilities"]
         if witness is not None:
             request["measurement_probe"] = witness
         replay_dir = "operator-replay"
@@ -213,7 +221,7 @@ def _operator_investigation(out, settings, payload, pipeline, tolerance, baselin
                                          scope=scope, errors=(baseline, candidate))}
 
 
-def _measurement_text(view):
+def _measurement_text(view, divergence):
     if view is None:
         return []
     build = view["build"]
@@ -226,7 +234,7 @@ def _measurement_text(view):
         ]
     labels = ", ".join(witness["input_by_qubit"])
     bases = ", ".join(witness["basis_by_qubit"])
-    return [
+    lines = [
         f"Prepare [{labels}] and measure in [{bases}], both listed from qubit 0 upward. "
         f"Read outcome {witness['outcome_high_to_low']} with the highest qubit on the left.",
         f"That outcome has probability {witness['reference_probability']:.9%} in the input circuit "
@@ -235,6 +243,12 @@ def _measurement_text(view):
         f"This measurement illustrates one difference above {tolerance:g}. "
         "The whole-operation check determines the replay verdict."
     ]
+    boundary = view.get("checkpoint_probabilities")
+    if boundary is not None:
+        lines.insert(2, f"At {divergence['pass']} (callback {divergence['index'] + 1}), the same outcome was "
+                        f"{boundary['before']:.9%} before the pass and {boundary['after']:.9%} after it. "
+                        "These snapshots show what the measurement revealed at the first whole-operation divergence.")
+    return lines
 
 
 def _write_handoff(out, report):
@@ -282,7 +296,7 @@ def _write_handoff(out, report):
         "Exit 1 means a difference. Exit 0 means agreement within tolerance. Exit 2 means the replay could not complete."
         if replay_dir else "The captured circuit and JSON evidence are available for the next run."
     )
-    measurement_text = _measurement_text(report.get("measurement_view"))
+    measurement_text = _measurement_text(report.get("measurement_view"), divergence)
     measurement_md = "\n\n## Measurement probe\n\n" + "\n\n".join(measurement_text) if measurement_text else ""
     measurement_html = ("<h2>Measurement probe</h2>" +
                         "".join(f"<p>{escape(line)}</p>" for line in measurement_text)

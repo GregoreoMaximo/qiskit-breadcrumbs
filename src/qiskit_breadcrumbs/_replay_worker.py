@@ -105,15 +105,25 @@ def check_operator(directory, request, reference, version):
     error = operator_error(reference, final)
     result = {"qiskit_version": version, "operator_error": error,
               "first_observed_divergence": boundary[0] if boundary else None, "checkpoints": checkpoints}
-    if "measurement_probe" in request:
-        result["measurement_probe"] = measure_probe(reference, final, request["measurement_probe"])
+    witness = request.get("measurement_probe")
+    if witness is not None:
+        witness = measure_probe(reference, final, witness)
     elif error > tolerance and request.get("find_measurement_probe"):
         from _witness import TOL, find_witness
 
         witness, probes = find_witness(reference, final)
         result["measurement_search"] = {"absolute_tolerance": TOL, "probes": probes}
-        if witness is not None:
-            result["measurement_probe"] = witness
+    if witness is not None:
+        result["measurement_probe"] = witness
+        if boundary is not None:
+            from _witness import distribution, state
+
+            _, before, after = boundary
+            labels, bases, index = (witness[key] for key in ("input_by_qubit", "basis_by_qubit", "index"))
+            result["checkpoint_probabilities"] = {
+                "before": float(distribution(state(before, labels), bases)[index]),
+                "after": float(distribution(state(after, labels), bases)[index]),
+            }
     return result
 
 

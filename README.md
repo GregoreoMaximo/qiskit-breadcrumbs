@@ -235,7 +235,11 @@ After a whole-operation mismatch, investigation searches the compiled
 output for a product-state preparation and a measurement in X, Y or Z
 that separates it from the input. The HTML report and issue draft record
 the preparation, basis, outcome and both probabilities. The saved replay
-prints that same measurement alongside the operator error. The search
+prints that same measurement alongside the operator error. When replay
+captures a diverging pass, it also measures the same outcome immediately
+before and after that pass, using snapshots from the same compilation.
+The checkpoint identifies the first observed whole-operation divergence.
+The selected outcome may change at that checkpoint or elsewhere. The search
 uses a probability tolerance of 1e-6. If no probe clears that threshold,
 the operator verdict still applies. CI verification itself runs no
 measurement search.
